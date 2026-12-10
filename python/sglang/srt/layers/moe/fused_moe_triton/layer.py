@@ -1448,6 +1448,10 @@ class FusedMoE(torch.nn.Module):
 
             clear_mxfp8_shuffle_index_cache()
 
+        # Compressed-tensors stores weights/scales as [N, K(/pack|/group)] and
+        # zero points as [N/pack, K/group] (packed along N). Transposing the
+        # packed zero-point words gives [K/group, N/pack], still packed
+        # sequentially along N, which is the layout create_weights allocates.
         loaded_weight = (
             loaded_weight.t().contiguous()
             if (
@@ -1459,7 +1463,6 @@ class FusedMoE(torch.nn.Module):
                     "CompressedTensorsWNA16DeepGemmMoE",
                 ]
             )
-            and "zero" not in weight_name
             else loaded_weight
         )
 

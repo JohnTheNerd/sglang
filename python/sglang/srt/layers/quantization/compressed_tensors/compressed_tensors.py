@@ -1377,13 +1377,21 @@ class CompressedTensorsConfig(QuantizationConfig):
         # Will be empty for models with only sparsity
         if self.target_scheme_map:
             if matched_target is None:
-                matched_target = find_matched_target(
-                    layer_name=layer_name,
-                    module=layer,
-                    targets=self.target_scheme_map.keys(),
-                    fused_mapping=self.packed_modules_mapping,
-                    scheme_key=self._loaded_scheme_key,
-                )
+                try:
+                    matched_target = find_matched_target(
+                        layer_name=layer_name,
+                        module=layer,
+                        targets=self.target_scheme_map.keys(),
+                        fused_mapping=self.packed_modules_mapping,
+                        scheme_key=self._loaded_scheme_key,
+                    )
+                except ValueError as err:
+                    # compressed-tensors leaves layers that match no target
+                    # unquantized (e.g. experts-only checkpoints); fused layers
+                    # whose components resolve to different schemes still fail.
+                    if "Unable to find matching target" not in str(err):
+                        raise
+                    return None
 
             return self.target_scheme_map[matched_target]
 

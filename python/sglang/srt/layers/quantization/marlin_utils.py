@@ -475,6 +475,21 @@ def moe_awq_to_marlin_zero_points(
     return output
 
 
+def moe_packed_to_marlin_zero_points(
+    q_zp_packed: torch.Tensor, size_k: int, size_n: int, num_bits: int
+):
+    """Convert compressed-tensors packed MoE zero points to Marlin format.
+
+    Unlike AWQ, compressed-tensors packs zero points sequentially (no
+    [0, 2, 4, 6, 1, 3, 5, 7] interleave), so unpack and permute directly.
+    """
+    output = torch.empty_like(q_zp_packed)
+    for e in range(q_zp_packed.shape[0]):
+        q_zp = unpack_cols(q_zp_packed[e], num_bits, size_k, size_n)
+        output[e] = marlin_zero_points(q_zp, size_k, size_n, num_bits)
+    return output
+
+
 def maybe_warn_marlin_atomic_add(device, dtype):
     if torch.compiler.is_dynamo_compiling():
         return
