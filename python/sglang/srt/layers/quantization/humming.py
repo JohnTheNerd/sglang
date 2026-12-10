@@ -1161,11 +1161,19 @@ class HummingMoEMethod(FusedMoEMethodBase):
             _expand_tensor_scale_attrs(
                 tensors_attrs, configs["stack_size"], num_experts
             )
+            # Zero points carry no scale_type; FusedMoE routes them by the
+            # strategy of the scales they pair with.
+            zp_quant_method = (
+                tensors_attrs.get("weight_scale", {})
+                .get("extra_attrs", {})
+                .get("scale_type")
+            )
             for name, attrs in tensors_attrs.items():
                 tensor = torch.empty(attrs["shape"], dtype=attrs["dtype"])
-                param = torch.nn.Parameter(tensor, requires_grad=False)
                 extra_attrs = attrs.get("extra_attrs", {}).copy()
                 extra_attrs.update(extra_weight_attrs)
+                if "zero_point" in name and zp_quant_method is not None:
+                    extra_attrs.setdefault("quant_method", zp_quant_method)
                 param = prepare_moe_param(tensor, name, extra_attrs)
                 setattr(layer, f"{sublayer_name}_{name}", param)
 

@@ -291,6 +291,10 @@ class CompressedTensorsConfig(QuantizationConfig):
                 )
                 return Mxfp4MoEMethod(prefix=prefix)
 
+            humming_method = self._get_humming_wna16_moe_method(layer, prefix)
+            if humming_method is not None:
+                return humming_method
+
             layer.scheme = self.get_moe_scheme(layer=layer, layer_name=prefix)
             if layer.scheme is None:  # ignored layer
                 use_flashinfer_trtllm_moe = (
@@ -302,6 +306,60 @@ class CompressedTensorsConfig(QuantizationConfig):
                 )
             return CompressedTensorsFusedMoEMethod(self)
         return None
+
+    def _get_humming_wna16_moe_method(self, layer, prefix):
+        """Serve integer weight-only MoE groups through Humming when Marlin
+        cannot (bit widths other than 4/8, e.g. asymmetric INT5), or for every
+        such group when --moe-runner-backend humming is requested."""
+        if _is_npu or _is_hip:
+            return None
+        self._add_fused_moe_to_target_scheme_map()
+        scheme_dict = self.get_scheme_dict(layer, prefix + ".0.gate_proj")
+        if scheme_dict is None:
+            return None
+        weight_quant = scheme_dict.get("weights")
+        input_quant = scheme_dict.get("input_activations")
+        if weight_quant is None or not self._is_wNa16_group_channel(
+            weight_quant, input_quant
+        ):
+            return None
+        if not (
+            get_moe_runner_backend().is_humming()
+            or weight_quant.num_bits not in WNA16_SUPPORTED_BITS
+        ):
+            return None
+
+        from sglang.srt.layers.quantization.humming import (
+            HummingLayerQuantizationConfig,
+            HummingMoEMethod,
+            _lazy_import_humming,
+        )
+
+        _lazy_import_humming()
+        from humming.schema import BaseWeightSchema
+
+        def _value(x):
+            return getattr(x, "value", x)
+
+        weight_schema = BaseWeightSchema.from_config(
+            {
+                "quant_method": "compressed-tensors",
+                "format": scheme_dict.get("format") or self.quant_format,
+                "type": _value(weight_quant.type),
+                "num_bits": weight_quant.num_bits,
+                "strategy": _value(weight_quant.strategy),
+                "symmetric": weight_quant.symmetric,
+                "group_size": weight_quant.group_size,
+                "actorder": _value(weight_quant.actorder),
+            }
+        )
+        logger.info_once(
+            "Using HummingMoEMethod for compressed-tensors WNA16 MoE "
+            f"(num_bits={weight_quant.num_bits}, symmetric={weight_quant.symmetric})"
+        )
+        return HummingMoEMethod(
+            HummingLayerQuantizationConfig(weight_schema=weight_schema)
+        )
 
     def _add_fused_moe_to_target_scheme_map(self):
         """
