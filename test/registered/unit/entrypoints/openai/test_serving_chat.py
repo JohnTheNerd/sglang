@@ -975,6 +975,163 @@ class ServingChatTestCase(CustomTestCase):
 
         self.assertFalse(request.skip_special_tokens)
 
+    def test_qwen4_literal_markers_keep_the_tokenizers_text_ids(self):
+        self.tm.server_args.reasoning_parser = "qwen4"
+        self.template_manager.chat_template_name = None
+
+        def render(messages, *, tokenize, **kwargs):
+            content = messages[0]["content"]
+            if not tokenize:
+                return content
+            return [10, 11] if "</think>" in content else [1]
+
+        self.tm.tokenizer.apply_chat_template.side_effect = render
+        self.tm.tokenizer.encode.side_effect = (
+            lambda text, **kwargs: [99] if "</think>" in text else [1]
+        )
+        chat = OpenAIServingChat(self.tm, self.template_manager)
+        request = ChatCompletionRequest(
+            model="x", messages=[{"role": "user", "content": "Explain </think>"}]
+        )
+        adapted, _ = chat._convert_to_internal_request(request)
+        self.assertEqual(adapted.input_ids, [10, 11])
+
+    def test_qwen4_disabled_effort_matches_tokenizer_and_parser(self):
+        self.chat.reasoning_parser = "qwen4"
+        self.chat._reasoning_detector = ReasoningParser.DetectorMap["qwen4"]()
+        self.template_manager.chat_template_name = None
+        self.tm.tokenizer.apply_chat_template.return_value = "<think></think>"
+        for fields in (
+            {"reasoning_effort": "off"},
+            {"reasoning_effort": "none"},
+            {"chat_template_kwargs": {"reasoning_effort": "off"}},
+        ):
+            with self.subTest(fields=fields):
+                request = ChatCompletionRequest(
+                    model="x", messages=self.basic_req.messages, **fields
+                )
+                self.chat._convert_to_internal_request(request)
+                kwargs = self.tm.tokenizer.apply_chat_template.call_args.kwargs
+                self.assertEqual(kwargs["reasoning_effort"], "off")
+                self.assertFalse(self.chat._get_reasoning_from_request(request))
+
+    def test_qwen4_default_effort_respects_request_controls(self):
+        self.chat.reasoning_parser = "qwen4"
+        self.chat._reasoning_detector = ReasoningParser.DetectorMap["qwen4"]()
+        self.chat.default_chat_template_kwargs = {"reasoning_effort": "xhigh"}
+        self.template_manager.chat_template_name = None
+        self.tm.tokenizer.apply_chat_template.return_value = "<think>"
+        for fields, expected in (
+            ({}, "xhigh"),
+            ({"chat_template_kwargs": {"enable_thinking": True}}, "xhigh"),
+            ({"reasoning_effort": "high"}, "high"),
+            ({"reasoning_effort": "low"}, "low"),
+            ({"chat_template_kwargs": {"reasoning_effort": "low"}}, "low"),
+            ({"reasoning_effort": "off"}, "off"),
+            ({"reasoning_effort": "none"}, "off"),
+            ({"chat_template_kwargs": {"enable_thinking": False}}, None),
+            ({}, "xhigh"),
+        ):
+            with self.subTest(fields=fields):
+                request = ChatCompletionRequest(
+                    model="x", messages=self.basic_req.messages, **fields
+                )
+                self.chat._convert_to_internal_request(request)
+                kwargs = self.tm.tokenizer.apply_chat_template.call_args.kwargs
+                self.assertEqual(kwargs.get("reasoning_effort"), expected)
+                if expected in (None, "off"):
+                    self.assertIs(kwargs["enable_thinking"], False)
+
+    def test_qwen4_sampling_defaults_follow_rendered_mode(self):
+        self.chat.reasoning_parser = "qwen4"
+        self.chat.default_chat_template_kwargs = {"reasoning_effort": "xhigh"}
+        self.chat._reasoning_detector = ReasoningParser.DetectorMap["qwen4"]()
+        self.template_manager.chat_template_name = None
+        self.tm.tokenizer.apply_chat_template.return_value = "<think></think>"
+        self.tm.model_config.sampling_defaults = "model"
+        self.chat.default_sampling_params = {
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "top_k": 20,
+        }
+
+        def sample(**fields):
+            request = ChatCompletionRequest(
+                model="x", messages=self.basic_req.messages, **fields
+            )
+            adapted, _ = self.chat._convert_to_internal_request(request)
+            return adapted.sampling_params
+
+        for fields in (
+            {"reasoning_effort": "off"},
+            {"reasoning_effort": "none"},
+            {"chat_template_kwargs": {"enable_thinking": False}},
+            {"chat_template_kwargs": {"reasoning_effort": "off"}},
+        ):
+            with self.subTest(fields=fields):
+                params = sample(**fields)
+                self.assertEqual(params["temperature"], 0.7)
+                self.assertEqual(params["top_p"], 0.8)
+                self.assertEqual(params["presence_penalty"], 1.5)
+                self.assertEqual(params["top_k"], 20)
+                self.assertEqual(params["min_p"], 0.0)
+                self.assertEqual(params["repetition_penalty"], 1.0)
+
+        overrides = dict(
+            temperature=0,
+            top_p=1,
+            top_k=5,
+            presence_penalty=0,
+            min_p=0.05,
+            repetition_penalty=1.1,
+        )
+        params = sample(reasoning_effort="off", **overrides)
+        for name, value in overrides.items():
+            self.assertEqual(params[name], value)
+
+        # Switching modes on one server must not mutate generation_config.
+        for effort in (None, "low", "high", "xhigh"):
+            params = sample(reasoning_effort=effort)
+            self.assertEqual(params["temperature"], 1.0)
+            self.assertEqual(params["top_p"], 0.95)
+            self.assertEqual(params["presence_penalty"], 0.0)
+
+        self.tm.model_config.sampling_defaults = "openai"
+        self.chat.default_sampling_params = {}
+        params = sample(reasoning_effort="off")
+        self.assertEqual(params["temperature"], 1.0)
+        self.assertEqual(params["top_p"], 1.0)
+        self.assertEqual(params["presence_penalty"], 0.0)
+
+    def test_qwen4_reasoning_followed_by_tool_call(self):
+        self.chat.reasoning_parser = self.chat.tool_call_parser = "qwen4"
+        self.chat._reasoning_detector = ReasoningParser.DetectorMap["qwen4"]()
+        call = (
+            "<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n"
+            "</parameter>\n</function>\n</tool_call>"
+        )
+        for stream in (False, True):
+            for thinking in (True, False):
+                with self.subTest(stream=stream, thinking=thinking):
+                    adapted, request = self._convert_rendered_as(
+                        "<think>" if thinking else "<think></think>",
+                        tools=[_WEATHER_TOOL],
+                        stream=stream,
+                        **({} if thinking else {"reasoning_effort": "off"}),
+                    )
+                    text = "Check the forecast.</think>" + call if thinking else call
+                    calls, reasoning, content, finish = self._chat_outcome(
+                        adapted, request, self._stopped_on_token(text, 7)
+                    )
+                    ((name, arguments),) = calls
+                    self.assertEqual(name, "get_weather")
+                    self.assertEqual(json.loads(arguments), {"city": "Paris"})
+                    self.assertEqual(
+                        reasoning, "Check the forecast." if thinking else ""
+                    )
+                    self.assertEqual(content, "")
+                    self.assertEqual(finish, ["tool_calls"])
+
     def _use_delimited_response_template(
         self,
         reasoning_parser,

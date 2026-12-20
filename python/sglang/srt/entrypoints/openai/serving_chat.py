@@ -543,7 +543,10 @@ class OpenAIServingChat(OpenAIServingBase):
         is the only faithful route on such tokenizers, so compare the two here
         once and remember which to trust.
         """
-        probe = [{"role": "user", "content": "x"}]
+        # Qwen4 encodes literal markers in user text and tool results as ordinary
+        # bytes. A plain "x" misses the lossy conversion into control tokens.
+        qwen4 = self.reasoning_parser == "qwen4" or self.tool_call_parser == "qwen4"
+        probe = [{"role": "user", "content": "</think><tool_call>" if qwen4 else "x"}]
         try:
             tokenizer = self.tokenizer_manager.tokenizer
             rendered = tokenizer.apply_chat_template(
@@ -584,6 +587,28 @@ class OpenAIServingChat(OpenAIServingBase):
         ):
             return None
         return response_format.model_dump(mode="json", by_alias=True, exclude_none=True)
+
+    def _apply_qwen4_sampling_defaults(
+        self,
+        request: ChatCompletionRequest | ResponsesRequest,
+        sampling_params: dict[str, Any],
+    ) -> None:
+        # Qwen4's generation_config.json contains the thinking preset. The
+        # model card changes only these three defaults for non-thinking mode.
+        # Both endpoints carry the resolved template toggle after rendering.
+        if (
+            self.reasoning_parser != "qwen4"
+            or (request.chat_template_kwargs or {}).get("enable_thinking") is not False
+            or self.tokenizer_manager.model_config.sampling_defaults != "model"
+        ):
+            return
+        if request.temperature is None:
+            sampling_params["temperature"] = 0.7
+        if request.top_p is None:
+            sampling_params["top_p"] = 0.8
+        # The protocol defaults this field to zero, also a valid override.
+        if "presence_penalty" not in request.model_fields_set:
+            sampling_params["presence_penalty"] = 1.5
 
     def _set_answer_frame_off(self, sampling_params: dict) -> None:
         if self._answer_frame_off and any(
@@ -1391,6 +1416,7 @@ class OpenAIServingChat(OpenAIServingBase):
                 and self._encoding_adapter.renders_response_format
             ),
         )
+        self._apply_qwen4_sampling_defaults(request, sampling_params)
         set_request_reasoning_end_token_ids(
             sampling_params, processed_messages.reasoning_end_token_ids
         )
@@ -2082,6 +2108,17 @@ class OpenAIServingChat(OpenAIServingBase):
         if self.default_chat_template_kwargs:
             ctk = dict(request.chat_template_kwargs or {})
             for k, v in self.default_chat_template_kwargs.items():
+                # Template kwargs override top-level effort at render time.
+                # Qwen4 also rejects a thinking effort with thinking disabled.
+                if (
+                    self.reasoning_parser == "qwen4"
+                    and k == "reasoning_effort"
+                    and (
+                        request.reasoning_effort is not None
+                        or ctk.get("enable_thinking") is False
+                    )
+                ):
+                    continue
                 ctk.setdefault(k, v)
             request.chat_template_kwargs = ctk
         # Responses reaches here with its kwargs effort unpromoted; the template
@@ -2089,6 +2126,17 @@ class OpenAIServingChat(OpenAIServingBase):
         effort = (request.chat_template_kwargs or {}).get("reasoning_effort")
         if effort is not None and request.reasoning_effort is None:
             request.reasoning_effort = effort
+
+        # OpenAI normalizes "off" to "none". Qwen4's Python encoder only
+        # accepts "off", and its parser needs to know the prompt closed <think>.
+        if self.reasoning_parser == "qwen4" and request.reasoning_effort in (
+            "none",
+            "off",
+        ):
+            kwargs = dict(request.chat_template_kwargs or {})
+            kwargs["reasoning_effort"] = "off"
+            kwargs.setdefault("enable_thinking", False)
+            request.chat_template_kwargs = kwargs
 
         if self.is_minimax_m3:
             _normalize_minimax_m3_request(request)

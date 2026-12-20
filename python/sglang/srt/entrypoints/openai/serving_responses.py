@@ -687,6 +687,7 @@ class OpenAIServingResponses(OpenAIServingChat):
                             else None
                         ),
                     )
+                    self._apply_qwen4_sampling_defaults(request, sampling_params)
                     if processed_messages is not None:
                         set_request_reasoning_end_token_ids(
                             sampling_params,

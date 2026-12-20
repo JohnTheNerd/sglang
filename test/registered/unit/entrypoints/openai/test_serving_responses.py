@@ -78,6 +78,45 @@ class InputMessageConstructionTestCase(CustomTestCase):
             self.assertEqual(serving._validate_model(alias).status_code, 404)
             self.assertEqual(serving._resolve_lora_path("x:adapter", None), "adapter")
 
+    def test_qwen4_non_thinking_sampling_defaults(self):
+        serving = make_serving()
+        serving.reasoning_parser = "qwen4"
+        serving.default_chat_template_kwargs = {"reasoning_effort": "xhigh"}
+        serving._reasoning_detector = ReasoningParser.DetectorMap["qwen4"]()
+        serving.tokenizer_manager.model_config.sampling_defaults = "model"
+        serving.default_sampling_params = {
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "top_k": 20,
+        }
+        request = ResponsesRequest(
+            model="x",
+            input="Hello",
+            stream=True,
+            store=False,
+            reasoning={"effort": "none"},
+            presence_penalty=0,
+        )
+        rendered = MessageProcessingResult(
+            prompt="Hello",
+            prompt_ids=[1, 2, 3],
+            image_data=None,
+            audio_data=None,
+            video_data=None,
+            modalities=[],
+            stop=[],
+        )
+        with (
+            patch.object(serving, "_apply_conversation_template", return_value=rendered),
+            patch.object(serving, "_generate_with_builtin_tools") as generate,
+        ):
+            asyncio.run(serving.create_responses(request))
+        params = generate.call_args.args[2].sampling_params
+        self.assertEqual(params["temperature"], 0.7)
+        self.assertEqual(params["top_p"], 0.8)
+        self.assertEqual(params["top_k"], 20)
+        self.assertEqual(params["presence_penalty"], 0)
+
     @staticmethod
     def _history_call(arguments, **extra):
         return {
