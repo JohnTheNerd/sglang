@@ -461,6 +461,19 @@ class OpenAIServingResponses(OpenAIServingChat):
         request: ResponsesRequest,
         raw_request: Optional[Request] = None,
     ) -> Union[AsyncGenerator[str, None], ResponsesResponse, ORJSONResponse]:
+        if not self.use_harmony and any(
+            tool.type.startswith("web_search") for tool in request.tools
+        ):
+            from sglang.srt.entrypoints.openai.web_search import serve
+
+            return await serve(self, request, raw_request)
+        return await self._create_responses(request, raw_request)
+
+    async def _create_responses(
+        self,
+        request: ResponsesRequest,
+        raw_request: Optional[Request] = None,
+    ) -> Union[AsyncGenerator[str, None], ResponsesResponse, ORJSONResponse]:
         # Validate model
         if not self.tokenizer_manager:
             return self.create_error_response("Model not loaded")
@@ -2099,6 +2112,10 @@ class OpenAIServingResponses(OpenAIServingChat):
             }
 
         msg_type = message.get("type")
+        if msg_type == "web_search_call":
+            # Stateless replay includes a public activity item. Only a newly
+            # generated tool call can run a search, never an input item.
+            return None
         if msg_type == "function_call":
             # Coerce ``arguments`` to a valid JSON-object string so the chat
             # template's unconditional ``orjson.loads`` survives truncated or

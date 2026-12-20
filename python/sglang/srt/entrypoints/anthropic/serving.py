@@ -437,6 +437,17 @@ class AnthropicServing:
         raw_request: Request,
     ) -> Union[JSONResponse, StreamingResponse]:
         """Main entry point for /v1/messages endpoint."""
+        from sglang.srt.entrypoints.anthropic.web_search import prepare, serve
+
+        try:
+            request, search = prepare(request)
+        except ValueError as exc:
+            return self._error_response(400, "invalid_request_error", str(exc))
+        if search is not None:
+            return await serve(self, request, raw_request, search)
+        return await self._handle_messages(request, raw_request)
+
+    async def _handle_messages(self, request, raw_request):
         try:
             chat_request = self._convert_to_chat_completion_request(request)
         except asyncio.CancelledError:
@@ -1742,6 +1753,9 @@ class AnthropicServing:
                 tool_choice=request.tool_choice,
                 output_config=request.output_config,
             )
+            from sglang.srt.entrypoints.anthropic.web_search import prepare
+
+            messages_request, _ = prepare(messages_request)
             chat_request = self._convert_to_chat_completion_request(messages_request)
         except asyncio.CancelledError:
             raise

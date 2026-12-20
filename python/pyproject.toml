@@ -30,6 +30,7 @@ dependencies = [
   "blobfile==3.0.0",
   "build",
   "compressed-tensors==0.18.0",
+  "cryptography",
   "cuda-python>=13.0",
   "cuda-toolkit[nvcc]",  # JIT nvcc; unversioned, so torch's cuda-toolkit pin keeps it at torch's CUDA minor
   "datasets",

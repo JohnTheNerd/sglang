@@ -56,6 +56,7 @@ class AnthropicUsage(BaseModel):
 class TextBlock(BaseModel):
     type: Literal["text"] = "text"
     text: str
+    citations: Optional[list[dict[str, Any]]] = None
     cache_control: Optional[dict[str, Any]] = None
 
 
@@ -71,6 +72,19 @@ class ToolUseBlock(BaseModel):
     id: str
     name: str
     input: dict[str, Any] = Field(default_factory=dict)
+
+
+class ServerToolUseBlock(BaseModel):
+    type: Literal["server_tool_use"]
+    id: str
+    name: Literal["web_search"]
+    input: dict[str, Any]
+
+
+class WebSearchResultBlock(BaseModel):
+    type: Literal["web_search_tool_result"]
+    tool_use_id: str
+    content: Union[list[dict[str, Any]], dict[str, Any]]
 
 
 class ToolResultBlock(BaseModel):
@@ -160,6 +174,8 @@ AnthropicContentBlock = Annotated[
         TextBlock,
         ImageBlock,
         ToolUseBlock,
+        ServerToolUseBlock,
+        WebSearchResultBlock,
         ToolResultBlock,
         ToolReferenceBlock,
         ToolAdditionBlock,
@@ -216,6 +232,8 @@ class AnthropicWebSearchTool(BaseModel):
     max_uses: Optional[int] = None
     allowed_domains: Optional[list[str]] = None
     blocked_domains: Optional[list[str]] = None
+    user_location: Optional[dict[str, Any]] = None
+    allowed_callers: Optional[list[str]] = None
 
 
 class AnthropicComputerTool(BaseModel):
