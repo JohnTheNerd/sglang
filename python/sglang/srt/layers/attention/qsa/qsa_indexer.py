@@ -525,7 +525,7 @@ class QSAIndexer(MultiPlatformOp):
                 )
                 block_indices = qsa_fast_topk(
                     logits,
-                    torch.zeros_like(chunk_starts),
+                    None,
                     chunk_lengths,
                     topk=self.block_topk,
                 )

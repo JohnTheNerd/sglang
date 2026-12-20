@@ -219,6 +219,36 @@ def _resolve_default_flash_attn_varlen_func():
         return flash_attn_varlen_func
     except ImportError:
         pass
+    if torch.version.cuda and torch.cuda.get_device_capability() == (8, 6):
+        # The vendored CuTe packed GQA epilogue fails to compile on SM86.
+        # Use PyTorch's bundled FA2 when the standalone package is absent.
+        def torch_varlen(
+            q,
+            k,
+            v,
+            cu_seqlens_q,
+            cu_seqlens_k,
+            max_seqlen_q,
+            max_seqlen_k,
+            softmax_scale,
+            causal,
+        ):
+            return torch.ops.aten._flash_attention_forward(
+                q,
+                k,
+                v,
+                cu_seqlens_q,
+                cu_seqlens_k,
+                max_seqlen_q,
+                max_seqlen_k,
+                0.0,
+                causal,
+                False,
+                scale=softmax_scale,
+            )[0]
+
+        return torch_varlen
+
     try:
         from sglang.kernels.ops.attention.flash_attn.cute.interface import (
             flash_attn_varlen_func as cute_varlen_func,

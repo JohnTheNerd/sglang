@@ -238,6 +238,7 @@ if HAS_TILELANG:
         threads: int = 512,
         key_splits: int = 1,
         dtype: str = "bfloat16",
+        fuse_scale: bool = False,
     ):
         """The packed prefill kernel with request-relative columns: row r's score
         for key ``Starts[r] + j`` lands in ``Logits[r, j]``, so the workspace is
@@ -299,7 +300,12 @@ if HAS_TILELANG:
                         # its own window.
                         if column >= 0:
                             if column < width:
-                                Logits[row_base + qi, column] = reduced[n, qi]
+                                if fuse_scale:
+                                    Logits[row_base + qi, column] = reduced[n, qi] * (
+                                        1.0 / math.sqrt(head_dim)
+                                    )
+                                else:
+                                    Logits[row_base + qi, column] = reduced[n, qi]
 
         return kernel
 
@@ -656,8 +662,24 @@ def tilelang_qsa_mqa_prefill_relative(
     block_n = 64
     padding = (-rows) % block_q
     padded_rows = rows + padding
-    logits = torch.empty((padded_rows, width), dtype=torch.float32, device=q.device)
     scoring_dtype = _scoring_dtype(q, k)
+    sm86_qwen = (
+        (heads, head_dim) == (4, 128)
+        and scoring_dtype == torch.bfloat16
+        and torch.version.cuda is not None
+        and torch.cuda.get_device_capability(q.device) == (8, 6)
+    )
+    # Each prefill chunk widens the score matrix. On SM86 the
+    # previous chunk's allocation is then just too small, repeatedly flushing
+    # the allocator cache. Bucket large allocations up to the 128 MiB row
+    # tiling budget. Only the backing storage grows, never the kernel strides.
+    elements = padded_rows * width
+    if sm86_qwen and (8 << 20) < elements * torch.float32.itemsize < (128 << 20):
+        capacity = 1 << (elements - 1).bit_length()
+        storage = torch.empty(capacity, dtype=torch.float32, device=q.device)
+        logits = storage[:elements].view(padded_rows, width)
+    else:
+        logits = torch.empty((padded_rows, width), dtype=torch.float32, device=q.device)
     q_padded = q.to(scoring_dtype).contiguous()
     starts = row_starts.to(device=q.device, dtype=torch.int32).contiguous()
     ends = row_ends.to(device=q.device, dtype=torch.int32).contiguous()
@@ -666,7 +688,13 @@ def tilelang_qsa_mqa_prefill_relative(
         starts = torch.cat([starts, starts[-1:].expand(padding)])
         ends = torch.cat([ends, ends[-1:].expand(padding)])
 
+    # Match CUDA div_(scalar)'s reciprocal multiply and avoid a full
+    # read/write pass over the FP32 logits before top-k.
+    fuse_scale = score_scale is None and sm86_qwen
     _tilelang_qsa_mqa_prefill_relative_kernel(
+        # Use eight warps per CTA for the fused SM86 tile.
+        threads=256 if fuse_scale else 512,
+        fuse_scale=fuse_scale,
         heads=heads,
         head_dim=head_dim,
         block_n=block_n,
@@ -686,7 +714,8 @@ def tilelang_qsa_mqa_prefill_relative(
         ends,
     )
     logits = logits[:rows]
-    logits.div_(score_scale or math.sqrt(head_dim))
+    if not fuse_scale:
+        logits.div_(score_scale or math.sqrt(head_dim))
     return logits
 
 

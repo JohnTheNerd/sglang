@@ -844,6 +844,7 @@ def _topk_valid_counts(
     topk: tl.constexpr,
     stride_i: tl.constexpr,
     BLOCK_TOPK: tl.constexpr,
+    single_cu_k=None,
 ):
     row = tl.program_id(0)
     cols = tl.arange(0, BLOCK_TOPK)
@@ -854,7 +855,11 @@ def _topk_valid_counts(
         other=-1,
     )
     valid = (positions >= 0) & (positions < length)
-    tl.store(counts + row, tl.sum(valid.to(tl.int32), axis=0))
+    count = tl.sum(valid.to(tl.int32), axis=0)
+    tl.store(counts + row, count)
+    if single_cu_k is not None:
+        tl.store(single_cu_k, 0)
+        tl.store(single_cu_k + 1, count)
 
 
 @triton.jit
@@ -879,8 +884,11 @@ def qwen_sparse_fa2_cu_seqlens_triton(
         topk,
         indices.stride(0),
         BLOCK_TOPK=triton.next_power_of_2(topk),
+        single_cu_k=cu_k if batch == 1 else None,
         num_warps=8,
     )
+    if batch == 1:
+        return
     # Prefix sum is only over the batch dimension and remains a small 1-D
     # tensor, including during CUDA graph capture.
     _fa2_prefix_sum[(1,)](

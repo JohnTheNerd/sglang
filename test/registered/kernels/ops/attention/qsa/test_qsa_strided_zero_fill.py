@@ -196,5 +196,20 @@ def test_strided_gather_addresses_pool_beyond_int32_elements():
     assert (packed_k[300:] == 0).all() and (packed_v[300:] == 0).all()
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+def test_single_request_fa2_offsets():
+    indices = torch.full((1, 2051), -1, device="cuda", dtype=torch.int32)
+    counts = indices.new_empty(1)
+    cu_k = indices.new_empty(2)
+    for n in (2051, 0, 7):
+        indices[0] = torch.arange(2051, device="cuda")
+        indices[0, n:] = -1
+        qwen_sparse_fa2_cu_seqlens_triton(
+            indices.new_tensor([n]), indices, counts, cu_k, 1, 2051
+        )
+        assert counts.tolist() == [n]
+        assert cu_k.tolist() == [0, n]
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))

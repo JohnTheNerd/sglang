@@ -336,6 +336,7 @@ def _packed_prefill_case(
     [
         ([700, 3000, 1500], 37),  # row blocks straddle requests
         ([4096] * 6, 64),  # aligned blocks, equal lengths
+        ([3969], 337),  # bucketed storage on SM86 with row padding and odd width
         ([9000], 8),  # one short request: many key splits
     ],
 )
@@ -357,6 +358,7 @@ def test_relative_prefill_scores_equal_absolute(dtype, lengths, rows_per_block):
     absolute = tilelang_qsa_mqa_prefill(q, k, starts, ends)
     relative = tilelang_qsa_mqa_prefill_relative(q, k, starts, ends, width)
     assert relative.shape == (q.shape[0], width)
+    assert relative.is_contiguous()
     for row in range(q.shape[0]):
         s, e = int(starts[row]), int(ends[row])
         assert torch.equal(relative[row, : e - s], absolute[row, s:e]), row

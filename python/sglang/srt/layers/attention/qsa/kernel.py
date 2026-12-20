@@ -27,18 +27,26 @@ def average_pool_qsa_keys(key_groups: torch.Tensor) -> torch.Tensor:
 
 def qsa_fast_topk(
     logits: torch.Tensor,
-    row_starts: torch.Tensor,
+    row_starts: Optional[torch.Tensor],
     row_ends: torch.Tensor,
     topk: int,
 ) -> torch.Tensor:
     """Select compressed blocks with platform kernels or a Torch reference.
 
     Return int32 indices of shape [rows, topk], relative to each row's start.
-    Valid indices precede any -1 padding.
+    Valid indices precede any -1 padding. None means all rows start at zero.
     """
 
-    lengths = (row_ends - row_starts).to(device=logits.device, dtype=torch.int32)
-    starts = row_starts.to(device=logits.device, dtype=torch.int32)
+    if row_starts is None:
+        # Relative logits already start at column zero. Only the JIT top-k
+        # accepts a null starts pointer, so materialize zeros for other paths.
+        lengths = row_ends.to(device=logits.device, dtype=torch.int32)
+        starts = None
+        if not logits.is_cuda or topk != 512 or is_batch_invariant_mode_enabled():
+            starts = torch.zeros_like(lengths)
+    else:
+        lengths = (row_ends - row_starts).to(device=logits.device, dtype=torch.int32)
+        starts = row_starts.to(device=logits.device, dtype=torch.int32)
     if _is_npu:
         from sgl_kernel_npu.operators.indexer import qsa_topk as fast_topk
 
