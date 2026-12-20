@@ -967,6 +967,7 @@ def _gather_ple_embedding_from_pinned_kernel(
     tp_vocab_end,
     is_fp8: tl.constexpr,
     BLOCK_D: tl.constexpr,
+    software_fp8: tl.constexpr = False,
 ):
     row_id = tl.program_id(0)
     global_idx = tl.load(ids_ptr + row_id)
@@ -974,18 +975,33 @@ def _gather_ple_embedding_from_pinned_kernel(
     local_idx = tl.where(in_range, global_idx - tp_vocab_start, 0)
     offsets = tl.arange(0, BLOCK_D)
     mask = offsets < embedding_dim
-    if is_fp8:
-        weight_ptr = weight_ptr.to(tl.int64).to(tl.pointer_type(tl.float8e4nv))
+    # IDs owned by another rank contribute zeros without a PCIe read.
+    if is_fp8 and software_fp8:
+        # Ampere Triton cannot load e4m3fn. Align the magnitude with the
+        # half mantissa, then compensate for the exponent bias (15 - 7).
+        ptr = weight_ptr.to(tl.int64).to(tl.pointer_type(tl.uint8))
+        raw = tl.load(
+            ptr + local_idx * embedding_dim + offsets, mask=mask & in_range, other=0
+        ).to(tl.uint16)
+        magnitude = raw & 127
+        bits = ((raw & 128) << 8) | (magnitude << 7)
+        half = bits.to(tl.uint16).to(tl.float16, bitcast=True)
+        values = tl.where(
+            magnitude == 127, float("nan"), half.to(tl.float32) * 256.0
+        ).to(tl.bfloat16)
     else:
-        weight_ptr = weight_ptr.to(tl.int64).to(tl.pointer_type(tl.bfloat16))
-    values = tl.load(
-        weight_ptr + local_idx * embedding_dim + offsets,
-        mask=mask,
-        other=0.0,
-    ).to(tl.bfloat16)
+        if is_fp8:
+            weight_ptr = weight_ptr.to(tl.int64).to(tl.pointer_type(tl.float8e4nv))
+        else:
+            weight_ptr = weight_ptr.to(tl.int64).to(tl.pointer_type(tl.bfloat16))
+        values = tl.load(
+            weight_ptr + local_idx * embedding_dim + offsets,
+            mask=mask & in_range,
+            other=0.0,
+        ).to(tl.bfloat16)
     tl.store(
         output_ptr + row_id * embedding_dim + offsets,
-        tl.where(in_range, values, 0.0),
+        values,
         mask=mask,
     )
 
@@ -1089,6 +1105,7 @@ class Qwen4ExpPinnedHostEmbedding(VocabParallelEmbedding):
         self.register_buffer("weight_scale", embedding.weight_scale, persistent=True)
         del embedding.weight
         self._block_d = triton.next_power_of_2(self.embedding_dim)
+        self._software_fp8 = _is_cuda and torch.cuda.get_device_capability() < (8, 9)
 
     def allocate_output(
         self, shape: Tuple[int, ...], device: torch.device
@@ -1147,6 +1164,7 @@ class Qwen4ExpPinnedHostEmbedding(VocabParallelEmbedding):
                 tp_vocab_end=vocab_end,
                 is_fp8=self.weight.dtype == torch.float8_e4m3fn,
                 BLOCK_D=self._block_d,
+                software_fp8=self._software_fp8,
             )
         return output
 

@@ -122,6 +122,33 @@ def test_qwen4_ple_pinned_gather_tp1(input_dtype, embedding_dim):
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
+@pytest.mark.skipif(DEVICE != "cuda" or torch.version.hip, reason="CUDA only")
+def test_qwen4_ple_software_fp8_gather():
+    source = _make_source_embedding(
+        embedding_dim=128,
+        dtype=torch.float8_e4m3fn,
+        vocab_start=2,
+        vocab_end=4,
+        org_vocab_size=4,
+        tp_size=2,
+    )
+    offloaded = Qwen4ExpPinnedHostEmbedding(source)
+    offloaded._software_fp8 = True
+    rows = torch.arange(256, dtype=torch.uint8).view(2, 128)
+    offloaded.weight.view(torch.uint8).copy_(rows)
+    ids = torch.tensor([1, 2, 3, 4], device=DEVICE)
+    expected = torch.zeros(4, 128, dtype=torch.bfloat16)
+    expected[1:3] = rows.view(torch.float8_e4m3fn).bfloat16()
+    output = torch.empty_like(expected, device=DEVICE)
+    torch.testing.assert_close(
+        offloaded.gather(ids, out=output).cpu(),
+        expected,
+        atol=0,
+        rtol=0,
+        equal_nan=True,
+    )
+
+
 def test_qwen4_ple_pinned_gather_shard_boundaries_and_out_buffer():
     embedding_dim = 13
     source = _make_source_embedding(
