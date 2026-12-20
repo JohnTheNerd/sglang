@@ -173,6 +173,11 @@ class Serving(msgspec.Struct):
         Optional[str],
         "Override the model name returned by the v1/models endpoint in OpenAI API server.",
     ] = None
+    accept_any_model_name: A[
+        bool,
+        "Accept any model ID as an alias of the served model in the Python OpenAI API. "
+        "Ignored when LoRA is enabled to preserve adapter selection.",
+    ] = False
     weight_version: A[
         str,
         "Version identifier for the model weights. Defaults to 'default' if not specified.",

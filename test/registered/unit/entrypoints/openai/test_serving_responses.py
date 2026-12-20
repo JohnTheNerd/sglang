@@ -61,6 +61,23 @@ register_cpu_ci(est_time=11, suite="base-a-test-cpu")
 
 
 class InputMessageConstructionTestCase(CustomTestCase):
+    def test_single_model_aliases(self):
+        serving = make_serving()
+        alias = "other-provider/name:latest"
+        self.assertEqual(serving._validate_model(alias).status_code, 404)
+        with get_context().override_server_args(accept_any_model_name=True):
+            for name in ("another-name", alias, "x:tag"):
+                with self.subTest(name=name):
+                    self.assertIsNone(serving._validate_model(name))
+                    self.assertEqual(serving._parse_model_parameter(name), ("x", None))
+                    self.assertIsNone(serving._resolve_lora_path(name, None))
+            self.assertEqual(serving._resolve_lora_path(alias, "explicit"), "explicit")
+        with get_context().override_server_args(
+            accept_any_model_name=True, enable_lora=True
+        ):
+            self.assertEqual(serving._validate_model(alias).status_code, 404)
+            self.assertEqual(serving._resolve_lora_path("x:adapter", None), "adapter")
+
     @staticmethod
     def _history_call(arguments, **extra):
         return {

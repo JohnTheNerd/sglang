@@ -23,6 +23,14 @@ class TestServerArgsMigratedCliMetadata(CustomTestCase):
                 self.assertEqual(args.dp_size, 3)
                 self.assertEqual(ServerArgs.from_cli_args(args).dp_size, 3)
 
+    def test_model_aliases_require_explicit_opt_in(self):
+        for flags, expected in (([], False), (["--accept-any-model-name"], True)):
+            with self.subTest(flags=flags):
+                args = self.parser.parse_args(["--model", "dummy", *flags])
+                self.assertIs(
+                    ServerArgs.from_cli_args(args).accept_any_model_name, expected
+                )
+
     def test_request_chat_template_requires_explicit_opt_in(self):
         for flags, expected in (([], False), (["--trust-request-chat-template"], True)):
             with self.subTest(flags=flags):

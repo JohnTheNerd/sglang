@@ -15,13 +15,27 @@ from sglang.srt.entrypoints.openai.encoding_dsv32 import DS32EncodingError
 from sglang.srt.entrypoints.openai.protocol import ErrorResponse, OpenAIServingRequest
 from sglang.srt.managers.io_struct import EmbeddingReqInput, GenerateReqInput
 from sglang.srt.observability.req_time_stats import monotonic_time
-from sglang.srt.runtime_context import get_observability
+from sglang.srt.runtime_context import (
+    get_context,
+    get_lora,
+    get_observability,
+    get_serving,
+)
 from sglang.srt.server_args import ServerArgs
 
 if TYPE_CHECKING:
     from sglang.srt.managers.tokenizer_manager import TokenizerManager
 
 logger = logging.getLogger(__name__)
+
+
+def accepts_any_model_name() -> bool:
+    # Standalone handlers without a published server config retain strict routing.
+    return (
+        get_context().is_config_namespace_published("serving")
+        and get_serving().accept_any_model_name
+        and not get_lora().enable_lora
+    )
 
 
 # Base class for specific endpoint handlers
@@ -43,6 +57,11 @@ class OpenAIServingBase(ABC):
         Returns (base_model, adapter_name), preserving an exact served model
         name even when it contains colons (e.g. an object-storage URI).
         """
+        # Resolve aliases before splitting so names like "org/model:latest"
+        # never request an adapter on a single-model server.
+        if accepts_any_model_name():
+            return self.tokenizer_manager.served_model_name, None
+
         if ":" not in model:
             return model, None
 

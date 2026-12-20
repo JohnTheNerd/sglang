@@ -35,7 +35,7 @@ from sglang.srt.entrypoints import http_server
 from sglang.srt.environ import envs
 from sglang.srt.lora.lora_registry import LoRARef
 from sglang.srt.managers.tokenizer_manager import TokenizerManager
-from sglang.srt.runtime_context import get_parallel, publish, reset_context
+from sglang.srt.runtime_context import get_context, get_parallel, publish, reset_context
 from sglang.srt.rust_server import config as rust_config
 from sglang.srt.server_args import ServerArgs
 from sglang.test.ci.ci_register import register_cpu_ci
@@ -112,6 +112,26 @@ def _call_server_info_with(
         http_server._global_state = prior_state
         if published:
             reset_context()
+
+
+class TestSingleModelAliases(CustomTestCase):
+    def test_lookup_keeps_canonical_listing(self):
+        manager = SimpleNamespace(
+            served_model_name="canonical", model_config=SimpleNamespace(context_len=4096)
+        )
+        state = SimpleNamespace(tokenizer_manager=manager)
+        alias = "provider/another-model:latest"
+        with patch.object(http_server, "_global_state", state):
+            with get_context().override_server_args(accept_any_model_name=True):
+                card = asyncio.run(http_server.retrieve_model(alias))
+                self.assertEqual(card.id, alias)
+                self.assertEqual(card.root, "canonical")
+                self.assertEqual(card.max_model_len, 4096)
+                models = asyncio.run(http_server.available_models())
+                self.assertEqual([m.id for m in models.data], ["canonical"])
+            with get_context().override_server_args():
+                error = asyncio.run(http_server.retrieve_model(alias))
+                self.assertEqual(error.status_code, 404)
 
 
 class TestServerInfoTransportParity(CustomTestCase):

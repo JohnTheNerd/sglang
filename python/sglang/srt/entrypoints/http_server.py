@@ -124,6 +124,7 @@ from sglang.srt.entrypoints.openai.protocol import (
     TokenizeRequest,
     V1RerankReqInput,
 )
+from sglang.srt.entrypoints.openai.serving_base import accepts_any_model_name
 from sglang.srt.entrypoints.openai.serving_classify import OpenAIServingClassify
 from sglang.srt.entrypoints.openai.serving_completions import OpenAIServingCompletion
 from sglang.srt.entrypoints.openai.serving_decisions import OpenAIServingDecisions
@@ -2155,9 +2156,9 @@ async def available_models():
 @app.get("/v1/models/{model:path}", response_class=ORJSONResponse)
 async def retrieve_model(model: str):
     """Retrieves a model instance, providing basic information about the model."""
-    served_model_names = [_global_state.tokenizer_manager.served_model_name]
+    served_model_name = _global_state.tokenizer_manager.served_model_name
 
-    if model not in served_model_names:
+    if model != served_model_name and not accepts_any_model_name():
         return ORJSONResponse(
             status_code=404,
             content={
@@ -2172,7 +2173,7 @@ async def retrieve_model(model: str):
 
     return ModelCard(
         id=model,
-        root=model,
+        root=served_model_name,
         max_model_len=_global_state.tokenizer_manager.model_config.context_len,
     )
 
