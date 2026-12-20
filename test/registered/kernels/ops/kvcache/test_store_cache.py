@@ -177,5 +177,43 @@ def test_can_use_store_cache() -> None:
     assert can_use_store_cache(1024, 0) == can_use_store_cache(1024)
 
 
+@pytest.mark.skipif(torch.version.cuda is None, reason="CUDA only")
+def test_bf16_e5m2_store_all_encodings():
+    from sglang.srt.mem_cache.memory_pool import masked_set_kv_buffer_kernel
+
+    # Include signed zeros, ties, overflow, infinities and all BF16 NaNs.
+    bits = torch.arange(65536, device="cuda", dtype=torch.int32).to(torch.int16)
+    k = torch.zeros((257, 256), device="cuda", dtype=torch.bfloat16)
+    k[:256].copy_(bits.view(torch.bfloat16).reshape(256, 256))
+    v = k.flip(1)
+    loc = torch.arange(256, -1, -1, device="cuda")
+    k_buf = torch.full((257, 272), 42, device="cuda", dtype=torch.uint8)
+    v_buf = k_buf.clone()
+    # The final source row is ignored because slot 0 is reserved.
+    masked_set_kv_buffer_kernel[(257,)](
+        k,
+        v,
+        k_buf,
+        v_buf,
+        loc,
+        None,
+        257,
+        1,
+        256,
+        256,
+        256,
+        256,
+        256,
+        256,
+        272,
+        272,
+        E5M2_LIMIT=257,
+    )
+    for src, buf in ((k, k_buf), (v, v_buf)):
+        expected = torch.full_like(buf, 42)
+        expected[1:, :256] = src[:256].to(torch.float8_e5m2).view(torch.uint8).flip(0)
+        assert torch.equal(buf, expected)
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v", "-s"]))

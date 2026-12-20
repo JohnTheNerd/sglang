@@ -40,6 +40,7 @@ import triton
 import triton.language as tl
 
 from sglang.kernels.ops.kvcache.cache_move import (
+    _bf16_to_e5m2_bytes,
     copy_all_layer_kv_cache_func,
     set_kv_buffer_prefix_valid_tiled,
     set_kv_buffer_prefix_valid_tiled_fp8,
@@ -3343,6 +3344,48 @@ class MHATokenToKVPool(KVCache, MHAKVView):
             )
             return
 
+        # SM86 decode: fuse both unscaled E5M2 casts into the slot write.
+        if (
+            self.dtype == torch.float8_e5m2
+            and _is_cuda
+            and type(self) is MHATokenToKVPool
+            and self.kv_cache_layout == "nhd"
+            and self.store_dtype == torch.uint8
+            and k_scale is None
+            and v_scale is None
+            and dcp_kv_mask is None
+            and cache_k.dtype == cache_v.dtype == torch.bfloat16
+            and cache_k.shape == cache_v.shape == (loc.numel(), 1, 256)
+            and self.row_dim == self.v_row_dim == 256
+            and cache_k.stride(-1) == cache_v.stride(-1) == 1
+            and loc.is_contiguous()
+            and 0 < loc.numel() <= 2
+            and get_device_sm() == 86
+        ):
+            idx = layer_id - self.start_layer
+            k_buf, v_buf = self.k_buffer[idx], self.v_buffer[idx]
+            masked_set_kv_buffer_kernel[(loc.numel(),)](
+                cache_k,
+                cache_v,
+                k_buf,
+                v_buf,
+                loc,
+                None,
+                loc.numel(),
+                1,
+                256,
+                256,
+                cache_k.stride(0),
+                cache_k.stride(1),
+                cache_v.stride(0),
+                cache_v.stride(1),
+                k_buf.stride(0),
+                v_buf.stride(0),
+                E5M2_LIMIT=self.size + self.page_size,
+                debug=True,
+            )
+            return
+
         if cache_k.dtype != self.dtype:
             if k_scale is not None:
                 cache_k.div_(k_scale)
@@ -6360,16 +6403,24 @@ def masked_set_kv_buffer_kernel(
     v_stride_H: tl.constexpr,
     k_buffer_stride: tl.constexpr,
     v_buffer_stride: tl.constexpr,
+    E5M2_LIMIT: tl.constexpr = 0,
 ):
     pid = tl.program_id(0)
     if pid >= N:
         return
 
-    do_write = tl.load(mask_ptr + pid) != 0
-    if not do_write:
-        return
-
-    loc = tl.load(loc_ptr + pid)
+    if E5M2_LIMIT:
+        loc = tl.load(loc_ptr + pid).to(tl.int64)
+        # Same reserved CUDA graph padding slot as store_cache.
+        if loc == 0:
+            return
+        if (loc < 0) | (loc >= E5M2_LIMIT):
+            tl.device_assert((loc >= 0) & (loc < E5M2_LIMIT), "KV slot outside the pool")
+            return
+    else:
+        if tl.load(mask_ptr + pid) == 0:
+            return
+        loc = tl.load(loc_ptr + pid)
     total = H * D
     num_chunks = tl.cdiv(total, CHUNK)
 
@@ -6381,9 +6432,13 @@ def masked_set_kv_buffer_kernel(
         col = idx % D
 
         key = tl.load(k_ptr + pid * k_stride_B + row * k_stride_H + col, mask=mask)
+        if E5M2_LIMIT:
+            key = _bf16_to_e5m2_bytes(key)
         tl.store(k_buffer_ptr + loc * k_buffer_stride + idx, key, mask=mask)
 
         value = tl.load(v_ptr + pid * v_stride_B + row * v_stride_H + col, mask=mask)
+        if E5M2_LIMIT:
+            value = _bf16_to_e5m2_bytes(value)
         tl.store(v_buffer_ptr + loc * v_buffer_stride + idx, value, mask=mask)
 
 

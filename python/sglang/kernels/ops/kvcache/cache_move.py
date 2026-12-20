@@ -11,6 +11,19 @@ if _is_cpu:
 
 
 @triton.jit
+def _bf16_to_e5m2_bytes(x):
+    bits = x.to(tl.uint16, bitcast=True).to(tl.int32)
+    mag = bits & 0x7FFF
+    # Rebase the exponent and drop five fraction bits, ties to even.
+    normal = (mag - (112 << 7) + 15 + ((mag >> 5) & 1)) >> 5
+    # At 128 an FP32 ulp equals the E5M2 subnormal step (2**-16).
+    small = (tl.abs(x.to(tl.float32)) + 128.0).to(tl.int32, bitcast=True) & 7
+    byte = tl.where(mag < (113 << 7), small, normal)
+    byte = tl.where(mag >= (143 << 7), tl.where(mag > 0x7F80, 127, 124), byte)
+    return (byte | ((bits >> 8) & 128)).to(tl.uint8)
+
+
+@triton.jit
 def set_kv_buffer_prefix_valid_tiled(
     src_k_ptr,
     src_v_ptr,
