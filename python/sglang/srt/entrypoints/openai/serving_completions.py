@@ -484,6 +484,7 @@ class OpenAIServingCompletion(OpenAIServingBase):
                     cached_tokens=cached_tokens,
                     n_choices=request.n,
                     enable_cache_report=get_serving().enable_cache_report,
+                    final_meta=content["meta_info"],
                 )
                 final_usage_chunk = CompletionStreamResponse(
                     id=content["meta_info"]["id"],

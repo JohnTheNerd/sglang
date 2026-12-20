@@ -266,6 +266,12 @@ class UsageInfo(BaseModel):
     reasoning_tokens: Optional[int] = 0
     # The OpenAI location of reasoning_tokens; always set, so 0 means no reasoning.
     completion_tokens_details: Optional[CompletionTokensDetails] = None
+    prefill_tokens_per_second: Optional[float] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    decode_tokens_per_second: Optional[float] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class StreamOptions(BaseModel):

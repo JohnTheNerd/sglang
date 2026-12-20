@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List, Mapping, Optional, final
 
 from sglang.srt.entrypoints.openai.protocol import (
@@ -48,6 +49,11 @@ class UsageProcessor:
             reasoning_tokens=reasoning_tokens,
             completion_tokens=completion_tokens,
             cached_tokens=cached_details,
+            timing_meta=(
+                responses[0]["meta_info"]
+                if len(responses) == 1 and n_choices == 1
+                else None
+            ),
             image_tokens=image_tokens,
             audio_tokens=audio_tokens,
             video_tokens=video_tokens,
@@ -64,6 +70,7 @@ class UsageProcessor:
         image_tokens: int = 0,
         audio_tokens: int = 0,
         video_tokens: int = 0,
+        final_meta: Optional[Mapping[str, Any]] = None,
     ) -> UsageInfo:
         # index % n_choices == 0 marks the first choice of a prompt
         total_prompt_tokens = sum(
@@ -87,6 +94,9 @@ class UsageProcessor:
             reasoning_tokens=total_reasoning_tokens,
             completion_tokens=total_completion_tokens,
             cached_tokens=cached_details,
+            timing_meta=(
+                final_meta if len(completion_tokens) == 1 and n_choices == 1 else None
+            ),
             image_tokens=image_tokens,
             audio_tokens=audio_tokens,
             video_tokens=video_tokens,
@@ -101,6 +111,7 @@ class UsageProcessor:
         image_tokens: int = 0,
         audio_tokens: int = 0,
         video_tokens: int = 0,
+        timing_meta: Optional[Mapping[str, Any]] = None,
     ) -> UsageInfo:
         """Calculate token usage information"""
         # `cached_tokens` is already a PromptTokensDetails (or None) carrying the
@@ -118,7 +129,7 @@ class UsageProcessor:
             if video_tokens:
                 details.video_tokens = video_tokens
 
-        return UsageInfo(
+        usage = UsageInfo(
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=prompt_tokens + completion_tokens,
@@ -128,3 +139,14 @@ class UsageProcessor:
                 reasoning_tokens=reasoning_tokens or 0
             ),
         )
+        # One sequence's timing cannot describe a batch or multiple choices.
+        # Metrics are available only on the final output of a measured request.
+        if timing_meta and not timing_meta.get("num_retractions"):
+            latency = timing_meta.get("prefill_latency")
+            uncached = prompt_tokens - (timing_meta.get("cached_tokens") or 0)
+            if uncached > 0 and latency and 0 < latency < math.inf:
+                usage.prefill_tokens_per_second = round(uncached / latency, 2)
+            speed = timing_meta.get("decode_throughput")
+            if completion_tokens > 1 and speed and 0 < speed < math.inf:
+                usage.decode_tokens_per_second = round(speed, 2)
+        return usage

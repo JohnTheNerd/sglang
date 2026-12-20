@@ -3456,6 +3456,36 @@ class ServingChatTestCase(CustomTestCase):
                 parsed.append(json.loads(c[len("data: ") :]))
         return parsed
 
+    def test_final_usage_reports_each_requests_own_rates(self):
+        for stream, latency, speed in ((False, 0.25, 12.5), (True, 0.5, 24.25)):
+            with self.subTest(stream=stream):
+                adapted, request = self._convert_rendered_as(
+                    "prompt",
+                    stream=stream,
+                    stream_options={"include_usage": True} if stream else None,
+                )
+                output = self._stopped_on_token("Sunny", 7)
+                output["meta_info"].update(
+                    prompt_tokens=100,
+                    cached_tokens=60,
+                    prefill_latency=latency,
+                    decode_throughput=speed,
+                )
+                if stream:
+                    async def generate():
+                        yield output
+
+                    self.tm.generate_request.return_value = generate()
+                    chunks = self._parse_chunks(self._run_chat_stream(adapted, request))
+                    self.assertEqual(chunks[-1]["choices"], [])
+                    usage = chunks[-1]["usage"]
+                else:
+                    response = self.chat._build_chat_response(request, [output], 0)
+                    usage = json.loads(response.model_dump_json())["usage"]
+                self.assertEqual(usage["prefill_tokens_per_second"], 40 / latency)
+                self.assertEqual(usage["decode_tokens_per_second"], speed)
+                self.assertEqual(usage["total_tokens"], 109)
+
     def test_streaming_created_is_stable_across_chunks(self):
         for spec in (None, "inkling"):
             with self.subTest(spec=spec):
@@ -4986,6 +5016,25 @@ class TestNormalizeToolContent(unittest.TestCase):
 
 
 class TestUsageReasoningTokens(CustomTestCase):
+    def test_unavailable_or_ambiguous_rates_are_omitted(self):
+        from sglang.srt.entrypoints.openai.usage_processor import UsageProcessor
+
+        counts = {"prompt_tokens": 100, "completion_tokens": 9}
+        timed = dict(counts, prefill_latency=0.5, decode_throughput=20)
+        for rows in (
+            [counts],
+            [dict(timed, prefill_latency=0, completion_tokens=1)],
+            [dict(timed, cached_tokens=100, decode_throughput=float("nan"))],
+            [dict(timed, num_retractions=1)],
+            [timed, timed],
+        ):
+            with self.subTest(rows=rows):
+                usage = UsageProcessor.calculate_response_usage(
+                    [{"meta_info": row} for row in rows]
+                ).model_dump()
+                self.assertNotIn("prefill_tokens_per_second", usage)
+                self.assertNotIn("decode_tokens_per_second", usage)
+
     def test_reasoning_tokens_use_the_openai_field(self):
         """OpenAI clients read reasoning tokens from usage.completion_tokens_details."""
         from sglang.srt.entrypoints.openai.usage_processor import UsageProcessor

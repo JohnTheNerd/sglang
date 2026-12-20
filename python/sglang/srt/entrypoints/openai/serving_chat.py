@@ -3080,6 +3080,7 @@ class OpenAIServingChat(OpenAIServingBase):
                     image_tokens=total_image_tokens,
                     audio_tokens=total_audio_tokens,
                     video_tokens=total_video_tokens,
+                    final_meta=content["meta_info"],
                 )
                 usage = wire.finalize_usage(
                     usage,
