@@ -85,3 +85,41 @@ artifacts outside the SGLang source tree.
 Compare native and HiCache execution in fresh processes with identical inputs,
 TP/EP, host offloading, KV capacity and graph settings. Check output tokens and
 logprobs under controlled scheduling; measure latency and throughput separately.
+
+## Experimental native SSD alternative for Qwen4
+
+For the dual-3090 launcher, see [setup, rollback and measurements](../../../../../README.md#optional-bf16-engrams).
+The launcher uses a 16 GiB row budget when SSD mode is selected. Direct
+server launches default to 4 GiB unless overridden.
+
+The native offloader can read a matching BF16 n-gram table directly from a
+second local safetensors checkpoint. Keep the normal model path, tokenizer
+and inference flags. Append these options to the launch command.
+
+```bash
+--ple-offload-embedding --ple-offload-backend ssd \
+--ple-offload-dir "$BF16_CHECKPOINT" --ple-ssd-cache-mib 4096
+```
+
+Use this mode only with a trusted, complete, immutable checkpoint for the same
+model and tokenizer. It replaces the n-gram weights and their scalar scale.
+All other weights come from the primary checkpoint. This can change model
+outputs. The loader checks the table dimensions and the n-gram hash buffers.
+It cannot establish that the tokenizer and learned weights are compatible.
+
+This experiment supports one PLE layer, eight bigram and eight trigram heads,
+128 BF16 elements per row and equal-size shards. It requires Linux, CUDA,
+a C++17 compiler, Linux native AIO and a filesystem supporting direct reads.
+It does not use HiCache. The cache setting budgets row payload across TP ranks.
+Allow additional RAM for the row index, LRU links, pinned transfers and the
+second buffer. Storage errors during a CUDA host callback are fatal to the
+worker. Use an isolated test instance.
+
+For a single chunked prompt the scheduler computes the next chunk's row IDs.
+The reader fetches that chunk into a second buffer during model computation.
+Each gather compares all predicted IDs with the actual GPU IDs before using
+the prefetched rows. Different IDs, padding, concurrent requests and decode
+can require synchronous lookups. Use `--ple-offload-backend ssd-serial` for a
+comparison with the same row cache and no lookahead. Use fresh cache salts
+to distinguish warm engram lookups from prompt prefix reuse. Restore
+`--ple-offload-backend pinned` to use the original checkpoint table.

@@ -1,120 +1,156 @@
-# SGLang: Fast inference for LLMs and multimodal models
+# Qwen4 on two RTX 3090s
 
-<p align="center" id="sglangtop">
-<img src="https://raw.githubusercontent.com/sgl-project/sglang/main/assets/logo.png" alt="SGLang" width="400">
-</p>
+Run **Qwen4-35B-A3B** with vision, tool calling and a **1,048,576-token context** on two 24 GiB RTX 3090s. This SGLang fork targets the [cyankiwi QAT-HAWQ checkpoint](https://huggingface.co/cyankiwi/Qwen4-35B-A3B-QAT-HAWQ). The [launcher](run.sh) detects the GPU link at startup. **NVLink is optional.**
 
-<p align="center">
-  <a href="https://pypi.org/project/sglang/"><img src="https://img.shields.io/pypi/v/sglang?style=flat&amp;label=PyPI&amp;labelColor=555555&amp;color=orange" alt="PyPI version"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-green?style=flat&amp;labelColor=555555" alt="License: Apache 2.0"></a>
-  <a href="https://pypistats.org/packages/sglang"><img src="https://img.shields.io/pypi/dm/sglang?style=flat&amp;label=Downloads&amp;labelColor=555555&amp;color=blue" alt="PyPI downloads per month"></a>
-</p>
+Eight requests can run concurrently. They share the token pool, so a single long prompt can use nearly all of it. The default profile keeps CUDA graphs for both prefill and decode.
 
-<p align="center">
-  <a href="https://docs.sglang.io/">Docs</a> |
-  <a href="https://cookbook.sglang.io/">Cookbook</a> |
-  <a href="https://www.sglang.io/">Website</a> |
-  <a href="https://lmsys.org/blog/">Blog</a> |
-  <a href="https://slack.sglang.io/">Slack</a>
-</p>
+## Measured performance
 
-SGLang is an open-source inference framework for large language, vision-language, and diffusion models, optimized for agentic workloads, large-scale serving, and RL rollouts. [SGLang Diffusion](https://docs.sglang.io/docs/sglang-diffusion) is its built-in engine for image, video, audio, and action generation, included in this repository and the `sglang` Python package.
+Tokens per second on the same pair of RTX 3090s. Solo columns show one request. Eight-stream columns show **combined** decode throughput.
 
-👋 Get started below, or meet the community at [SGLang Events](https://www.sglang.io/events), including meetups, developer meetings, workshops, and office hours.
+| GPU transport | 16K prefill | Solo writing | Solo code | 8 writing | 8 mixed | 8 code |
+|---|---:|---:|---:|---:|---:|---:|
+| NVLink | 9,330 | 188 | 289 | 920 | 1,044 | 1,227 |
+| Host memory, GPU peer access disabled | 6,339 | 160 | 243 | 684 | 778 | 907 |
 
-> **[SGLang Summit 2026: Meet the builders of open AI](https://www.sglang.io/summit)**<br>
-> **Our flagship annual gathering · November 12–13 · San Francisco**
->
-> Go deep on inference, training, and AI hardware through technical talks, live demos, and hands-on workshops. Bring your deployment challenges and meet the engineers and researchers building the stack.
+NVLink improved prefill by **47%**, solo writing by **18%** and eight-stream code throughput by **35%**. With eight code requests, that works out to about **153 vs 113 tokens/s per stream**. Both profiles passed a 1,024 × 1,024 image color check before and after the benchmark.
 
-## Get Started
+The bridge stayed installed for both runs. Automatic selection enabled custom all-reduce v2, NCCL reported `P2P/IPC`, and GPU 0 sent and received about 50 GiB each over NVLink. In the host run we disabled GPU peer transfers and custom all-reduce. NCCL reported `SHM/direct` and the NVLink byte counters stayed flat. Direct PCIe peer access was unavailable on this pair. A machine without a bridge may have different PCIe bandwidth, CPU placement and shared memory limits.
 
-Pull the Docker image, which includes SGLang and its dependencies:
+[Reproduce the measurements](#reproduce-the-measurements) with the included client. These short synthetic workloads measure speed. A long chat, a large image or a different draft acceptance rate can change the results.
+
+## Quick start
+
+Use Linux with two free RTX 3090s, a CUDA 13 compatible driver, a C++ build toolchain and room for kernel compilation. The test environment had 32 GiB of host RAM available. The pinned embedding tables alone use about **19.1 GiB**. Allow extra RAM for cold builds and enough shared memory for interprocess communication, especially in containers.
+
+**Never change GPU power limits on the test system. The owner reports a fire hazard.** The launcher only queries GPU capabilities.
+
+From the repository root, install this checkout in a virtual environment. The benchmark used Python 3.12, PyTorch 2.14.1+cu130, Humming 0.1.18, FlashInfer 0.7.6.post1 and the Python tree cache. See the [package dependencies](python/pyproject.toml).
 
 ```bash
-docker pull lmsysorg/sglang:latest
+python3.12 -m venv .venv
+.venv/bin/python -m pip install --upgrade pip
+SGLANG_BUILD_RUST_EXTS=none .venv/bin/python -m pip install -e ./python
+./run.sh --check-link
 ```
 
-Alternatively, install SGLang in an activated Python environment with uv:
+Download the complete checkpoint, including the tokenizer and model code. The weights are distributed separately under the model's own license. Review the files before launch because the server uses `--trust-remote-code`.
 
 ```bash
-uv pip install --prerelease=allow sglang
+.venv/bin/hf download cyankiwi/Qwen4-35B-A3B-QAT-HAWQ \
+  --local-dir models/Qwen4-35B-A3B-QAT-HAWQ
+./run.sh
 ```
 
-Next, launch your model:
+If you already have the checkpoint, use `MODEL_PATH=/absolute/path/to/checkpoint ./run.sh`. To save settings, copy [run.local.env.example](run.local.env.example) to `run.local.env` and edit the plain values without quotes or shell expansion. Environment variables take precedence. Git ignores the local file and the top-level `models/` directory.
 
-- [Quickstart](https://docs.sglang.io/docs/get-started/quickstart): Run your first model and send a request.
-- [Cookbook](https://cookbook.sglang.io/): Choose your model and hardware to get a ready-to-run launch command.
-
-## Supported Hardware
-
-SGLang supports a wide range of GPUs, TPUs, NPUs, CPUs, and Apple Silicon platforms.
-
-| Platform | Representative hardware |
-| --- | --- |
-| [NVIDIA](https://docs.sglang.io/docs/hardware-platforms/nvidia-gpus) | B200/B300/GB200/GB300; H100/H200/H800/H20; A100; RTX 30/40/50 series, RTX 6000 Ada / PRO 6000; DGX Spark, Jetson Orin |
-| [AMD](https://docs.sglang.io/docs/hardware-platforms/amd_gpu) | Instinct MI300X, MI325X, MI350X, MI355X |
-| [Google TPU](https://docs.sglang.io/docs/hardware-platforms/tpu) | v6e, v7; [SGLang-TorchTPU](https://github.com/sgl-project/sglang-torchtpu) / [SGL-JAX](https://github.com/sgl-project/sglang-jax) |
-| Intel ([GPU](https://docs.sglang.io/docs/hardware-platforms/xpu) / [CPU](https://docs.sglang.io/docs/hardware-platforms/cpu_server)) | Arc / Arc Pro B-Series GPUs, Xeon CPUs |
-| [Apple Silicon](https://docs.sglang.io/docs/hardware-platforms/apple_metal) | Macs via Metal / MLX |
-| [Huawei Ascend](https://docs.sglang.io/docs/hardware-platforms/ascend-npus/getting-started/installation) | A2, A3, 950PR/DT NPUs |
-| [Moore Threads](https://docs.sglang.io/docs/hardware-platforms/mthreads_gpu) | MTT S5000 GPUs |
-
-Integrations in progress: AWS Trainium, [Alibaba T-Head PPU](https://github.com/sgl-project/sglang/issues/37519), [Cambricon MLU](https://github.com/sgl-project/sglang/pull/26898), Qualcomm QAIC, MetaX, Hygon HCU/DCU, Iluvatar CoreX, and more.
-
-SGLang-TorchTPU brings the SGLang serving engine to Google TPUs through PyTorch, torch_tpu, and Pallas kernels. It supports LLM and vision-language serving on TPU7x (Ironwood), including tensor and expert parallelism across hosts. SGL-JAX provides the JAX-based TPU serving path.
-
-See the [Cookbook](https://cookbook.sglang.io/) and platform guides for model compatibility and setup.
-
-## SGL Ecosystem
-
-| Area | Projects | Purpose |
-| --- | --- | --- |
-| Diffusion | [SGLang Diffusion](https://docs.sglang.io/docs/sglang-diffusion/installation) | Built into SGLang for image, video, audio, and action generation. |
-| Audio | [SGLang Omni](https://github.com/sgl-project/sglang-omni) | Audio model serving for text-to-speech (TTS) and automatic speech recognition (ASR). |
-| Speculative Decoding | [SpecForge](https://github.com/sgl-project/SpecForge) | Train draft models for speculative decoding and deploy them with SGLang. |
-| RL and Post-Training | [Miles](https://github.com/radixark/miles), [slime](https://github.com/THUDM/slime), [AReaL](https://github.com/inclusionAI/AReaL), [Tunix](https://github.com/google/tunix), [verl](https://github.com/volcengine/verl) | Training frameworks that integrate SGLang for rollout generation. |
-| Deployment and Orchestration | [RBG](https://github.com/sgl-project/rbg), [llm-d](https://llm-d.ai/docs/dev/operations/disaggregation/sglang), [Ray Serve](https://docs.ray.io/en/latest/serve/llm/user-guides/sglang.html), [NVIDIA Dynamo](https://docs.nvidia.com/dynamo/backends/sg-lang/reference-guide) | Deploy and scale SGLang inference services with routing, load balancing, and cluster orchestration. |
-| Education | [Mini-SGLang](https://github.com/sgl-project/mini-sglang), [zero-to-sglang](https://github.com/datawhalechina/zero-to-sglang), [DeepLearning.AI course](https://www.deeplearning.ai/short-courses/efficient-inference-with-sglang-text-and-image-generation/) | Learn inference engine design and efficient text and image generation through code and hands-on courses. |
-
-## Development and Contributing
-
-Contributions are welcome, from bug fixes and documentation to model support and performance improvements.
-
-### Development setup
-
-Start from the `lmsysorg/sglang:dev` Docker image, which provides development tools and most dependencies. Clone or mount your SGLang checkout inside the container, then install it in editable mode from the repository root so tests use your local Python changes:
+The OpenAI-compatible API listens on `127.0.0.1:5000` by default. The launcher enables metrics and supplies no API key. Keep it on loopback unless you have arranged access controls. Set `SGLANG_HOST` to change the bind address.
 
 ```bash
-pip install -e "python"
+curl -fsS http://127.0.0.1:5000/v1/models
+curl -fsS http://127.0.0.1:5000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen4-35b-a3b","messages":[{"role":"user","content":"What is 135 times 7?"}],"reasoning_effort":"off","max_completion_tokens":32}'
 ```
 
-In an activated virtual environment, you can use `uv pip install --prerelease=allow -e "python"` instead. See the [development guide](https://docs.sglang.io/docs/developer_guide/development_guide_using_docker) for container setup and testing.
+The server accepts model aliases for this one checkpoint. Chat defaults to `xhigh` reasoning. Use `reasoning_effort: "off"` for short answers. Explicit sampling settings from the client take precedence over the mode defaults.
 
-### Contribute
+## How it fits
 
-1. Fork the repository and create a branch for your changes. For larger changes, discuss your proposal in a [GitHub issue](https://github.com/sgl-project/sglang/issues) or on [Slack](https://slack.sglang.io/).
-2. Make your changes, run the relevant tests, and add regression coverage for fixes or new behavior. Run `pre-commit run --all-files` before submitting.
-3. Open a pull request describing the change and how you tested it. Include benchmarks or accuracy evaluations when relevant.
+- **Model and embeddings.** Humming runs the asymmetric INT5 experts. By default, the two ranks split the checkpoint's FP8 engram tables in pinned host RAM and gather the rows each token needs. We also tested the [experimental BF16 reader](#optional-bf16-engrams) on NVLink.
+- **Context.** The launcher uses FP8 E5M2 for the full-window KV cache and BF16 for QSA scoring. The 1,280-token prefill chunks leave room for vision and graph replay on the tested pair.
+- **Decode.** The [adaptive MTP policy](examples/runtime/engine/adaptive_request_local.json) starts a solo request at two draft steps and adjusts between one and four based on its own acceptance history. Batches of two to eight use two steps.
 
-See the [contributor guide](https://docs.sglang.io/docs/developer_guide/contribution_guide) for formatting, testing, and pull request instructions. Documentation contributors can start with the [docs guide](docs/README.md).
+### Transport selection
 
-## Community and Sponsorship
+`./run.sh --check-link` runs the [probe](scripts/dual_3090_link.py) without loading weights. It checks the two CUDA-visible devices in both directions and matches them to NVML by PCI bus address. The default device mask is `0,1`. Select a different pair with `CUDA_VISIBLE_DEVICES`.
 
-SGLang is hosted by [LMSYS](https://lmsys.org/about/), a non-profit open-source organization.
+| Selection | Launcher behavior |
+|---|---|
+| `TP_LINK=auto` (default) | Prefer NVLink, then direct PCIe peer access, then host memory. |
+| `TP_LINK=nvlink` | Require detected NVLink and leave SGLang custom all-reduce enabled. |
+| `TP_LINK=pcie` | Require a detected PCIe peer path and let NCCL handle collectives. This path has CPU test coverage only. |
+| `TP_LINK=host` | Disable peer transfers and custom all-reduce, and enable NCCL shared memory. |
 
-- **Community discussions:** Join [Slack](https://slack.sglang.io/) for technical questions and development discussions.
-- **Events:** Find meetups, workshops, and office hours on [SGLang Events](https://www.sglang.io/events).
-- **Updates:** Follow [X](https://x.com/lmsysorg) and [LinkedIn](https://www.linkedin.com/company/sgl-project/) for project updates, and the [LMSYS Blog](https://lmsys.org/blog/) for release announcements and technical articles.
-- **Project resources:** Explore the [documentation](https://docs.sglang.io/), [Cookbook](https://cookbook.sglang.io/), [roadmap](https://roadmap.sglang.io/), [release notes](https://github.com/sgl-project/sglang/releases), [issue tracker](https://github.com/sgl-project/sglang/issues), and [contributor guide](https://docs.sglang.io/docs/developer_guide/contribution_guide).
-- **Contact Us:** For enterprise adoption and deployment, technical consulting, sponsorship, or partnership inquiries, please contact [sglang@lmsys.org](mailto:sglang@lmsys.org).
-- **Contributor sponsorship:** Long-term active SGLang contributors are eligible for coding agent sponsorship, including Cursor, Claude Code, or OpenAI Codex. To apply, email [sglang@lmsys.org](mailto:sglang@lmsys.org) with links to your key commits or pull requests.
+The probe checks reported capabilities. NCCL chooses its actual transport at runtime. `NCCL_P2P_DISABLE=1` selects host mode in automatic detection. If a driver reports working peer access but startup hangs or fails during communication, retry with `TP_LINK=host` after the failed process exits.
 
-## Trusted by Industry and Research
+### Other profiles
 
-SGLang serves production workloads across AI labs, cloud platforms, enterprises, and universities.
+| Command | Use |
+|---|---|
+| `PREFILL_CHUNK_SIZE=1024 ./run.sh` | Reduce prefill scratch space if memory is tight. |
+| `CONCURRENCY=2 ./run.sh` | Two slots, 2,560-token prefill chunks and three fixed draft steps. |
+| `MTP_STEPS=2 ./run.sh` | Fix the draft depth at two. |
+| `MTP=0 ./run.sh` | Disable speculative decoding. |
 
-<img src="assets/adoption.png" alt="Organizations adopting SGLang" width="800">
+## Optional BF16 engrams
 
-## Acknowledgment
-We learned the design and reused code from the following projects: [Guidance](https://github.com/guidance-ai/guidance), [vLLM](https://github.com/vllm-project/vllm), [LightLLM](https://github.com/ModelTC/lightllm), [FlashInfer](https://github.com/flashinfer-ai/flashinfer), [Outlines](https://github.com/outlines-dev/outlines), and [LMQL](https://github.com/eth-sri/lmql).
+The experimental reader uses the **original BF16 n-gram embeddings** from [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B). The other weights, tokenizer, vision encoder and MTP stay on the QAT-HAWQ checkpoint. Outputs may change. We have **no measured quality improvement**.
+
+| Profile | Table size | Host RAM for rows | Storage during inference |
+|---|---:|---:|---|
+| `pinned` (default) | 19.07 GiB FP8 | 19.07 GiB | All rows resident |
+| `ssd` | 38.15 GiB BF16 | 16 GiB in this example | Direct reads on LRU misses, with prefetch during chunked prefill |
+
+Use a reliable local SSD with Linux native AIO and `O_DIRECT` support. Keep both checkpoints complete and unchanged while serving. **A storage error during a CUDA callback can terminate a worker.** Reserve extra RAM for the row index, LRU links, pinned transfers and prefetch buffers. The 16 GiB budget covers cached rows across both workers combined. The cache fills on demand and evicts the least recently used rows when full.
+
+From the repository root, keep `MODEL_PATH` pointed at QAT-HAWQ. Download the original checkpoint separately if needed.
+
+```bash
+.venv/bin/hf download Qwen/Qwen4-35B-A3B --local-dir models/Qwen4-35B-A3B
+
+PLE_OFFLOAD_BACKEND=ssd \
+PLE_OFFLOAD_DIR="$PWD/models/Qwen4-35B-A3B" \
+PLE_SSD_CACHE_MIB=16384 ./run.sh
+```
+
+For a persistent setting, uncomment the three `PLE_` lines in [run.local.env.example](run.local.env.example) when copying them into `run.local.env`. Use an absolute directory there. Restart the server after edits. To restore FP8, set `PLE_OFFLOAD_BACKEND=pinned`. The launcher ignores the BF16 directory and cache size in pinned mode. For the serial control below, use `PLE_OFFLOAD_BACKEND=ssd-serial` to turn off lookahead while keeping the same LRU.
+
+Verify the active backend with a running server. The cache size applies only to SSD modes.
+
+```bash
+curl -fsS http://127.0.0.1:5000/server_info | python3 -c \
+  'import json, sys; s = json.load(sys.stdin); print(s["ple_offload_backend"], s["ple_ssd_cache_mib"])'
+```
+
+### BF16 performance on two bridged RTX 3090s
+
+These earlier trials used **three fixed draft steps** (`MTP_STEPS=3`), eight slots, 1,280-token chunks and a 16 GiB LRU. The headline transport comparison uses adaptive MTP and different prompts. Compare columns within this table. All rates are tokens/s.
+
+| Workload | Pinned FP8 | BF16 serial reads | BF16 double-buffered |
+|---|---:|---:|---:|
+| Code prefill, first pass | 8,931 | 5,537 | 6,864 |
+| Code prefill, repeat | 9,009 | 9,015 | 9,015 |
+| Docs prefill, first pass | 8,945 | 3,696 | 5,302 |
+| Docs prefill, repeat | 8,940 | 9,015 | 8,984 |
+| Code decode, two runs | 254 / 258 | 247 / 256 | 232 / 249 |
+| Prose decode, two runs | 183 / 188 | 170 / 173 | 168 / 186 |
+
+Each profile started a fresh server. The client sent 32,768 tokens of source code twice, then 32,768 tokens of documentation twice. Fresh cache salts prevented prompt reuse. The row cache persisted across requests, so documentation could reuse some code rows. Decode tests used short prompts, temperature zero and 384 generated tokens. Individual runs vary with draft acceptance.
+
+Double buffering overlapped some first-pass reads with model computation. Repeated inputs nearly matched pinned FP8. A later rerun after bounding staging buffers measured 7,240 / 8,930 for code and 5,400 / 8,868 for docs (first / repeat). Storage latency and how often your prompts reuse rows will affect results. See the [reader details and limitations](python/sglang/srt/mem_cache/engram/README.md#experimental-native-ssd-alternative-for-qwen4).
+
+## Reproduce the measurements
+
+Use an idle server. The [benchmark](benchmark/dual_3090.py) sends synthetic requests that can evict cached prefixes. Start one server at a time and wait for it to become ready. Run the client in a second terminal. Stop the server and wait for the GPUs to be released before changing modes.
+
+```bash
+# Server terminal, first run
+PLE_OFFLOAD_BACKEND=pinned TP_LINK=nvlink ./run.sh
+# Server terminal, second run, after stopping the first
+PLE_OFFLOAD_BACKEND=pinned TP_LINK=host ./run.sh
+
+# Client terminal, once per run
+python3 benchmark/dual_3090.py
+```
+
+The client defaults to loopback port 5000 and accepts `--port`. It prints selected server settings and rates without saving generated text. For transport verification, set `NCCL_DEBUG=INFO` on the server and inspect its channel lines.
+
+- **Prefill** pools server prefill time for three uncached 16,384-token inputs after warmup.
+- **Solo** pools server decode time over eight prompts per workload, excluding the first token.
+- **Eight streams** counts token increments from the last stream's first output through the first stream's final output. Each workload runs three batches. Mixed batches split evenly between code and writing. The client also reports per-stream and end-to-end rates.
+- Decode workloads use 384 output tokens per prompt, temperature 1, top-p 0.95, top-k 20 and ignored EOS. Each request gets a new cache salt. Samples vary across runs.
+
+## Upstream
+
+This is an independent fork of [SGLang](https://github.com/sgl-project/sglang). See the [upstream README](README.upstream.md) for the broader project, documentation and citations. The source retains the [Apache 2.0 license](LICENSE).
