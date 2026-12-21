@@ -1,8 +1,8 @@
 """Fused HC low-rank mix for decode-size batches.
 
 One persistent kernel replaces the five-kernel `GatedResidual._mix_compute` chain.
-One CTA per SM keeps every CTA resident, so the software grid barrier cannot deadlock;
-the last CTA to finish resets the barrier counters,
+At most one CTA per SM keeps the grid small enough for the software barrier.
+The last CTA to finish resets the barrier counters,
 so a captured CUDA graph replays with them in their initial state.
 Row counts beyond ``_FUSED_MIX_MAX_ROWS`` stay on the torch.compile path.
 """
@@ -196,7 +196,18 @@ def fused_hc_mix(
     lowrank = w_down.shape[0]
     rows_pad = 16
     device = hyper_input_normed.device
-    num_ctas = current_arch().num_sms
+    arch = current_arch()
+    # The down projection has 256 tiles and the up projection has 64.
+    # A 64-CTA grid divides both evenly and keeps the barrier smaller on SM86.
+    small_sm86 = (
+        arch.cuda is not None
+        and arch.cuda.is_sm(8, 6)
+        and arch.num_sms >= 64
+        and hyper_input_normed.dtype == torch.bfloat16
+        and rows <= 4
+        and (hc, hs, k, lowrank) == (4, 2048, 8192, 256)
+    )
+    num_ctas = 64 if small_sm86 else arch.num_sms
     t_raw = torch.empty((rows_pad, lowrank), dtype=torch.float32, device=device)
     out = torch.empty((rows, hs), dtype=hyper_input_normed.dtype, device=device)
     if rows == 0:
@@ -220,6 +231,6 @@ def fused_hc_mix(
         BLOCK_K=256,
         BLOCK_J=32,
         BLOCK_R=64,
-        num_warps=8,
+        num_warps=4 if small_sm86 else 8,
     )
     return out

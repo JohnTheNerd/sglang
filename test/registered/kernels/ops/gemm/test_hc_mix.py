@@ -80,6 +80,30 @@ def test_fused_hc_mix_gate_rejects_prefill_rows():
     assert not fused_hc_mix_supported(x, w_down, w_up)
 
 
+@pytest.mark.parametrize("rows", [1, 2, 3, 4, 5, 16])
+def test_fused_hc_mix_decode_replay(rows):
+    """Exercise the 2048-wide mix with changed inputs across graph replays."""
+    hc, hs, lowrank = 4, 2048, 256
+    torch.manual_seed(123)
+    opts = dict(device="cuda", dtype=torch.bfloat16)
+    x = torch.randn(rows, hc * hs, **opts)
+    down = torch.randn(lowrank, hc * hs, **opts) * 0.02
+    up = torch.randn(hc * hs, lowrank, **opts) * 0.02
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        fused_hc_mix(x, down, up, hc, hs)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            out = fused_hc_mix(x, down, up, hc, hs)
+        for _ in range(4):
+            x.normal_()
+            graph.replay()
+            ref = _reference_mix(x, down, up, hc, hs)
+            torch.testing.assert_close(out.double(), ref, **_TOLERANCES[x.dtype])
+    torch.cuda.current_stream().wait_stream(stream)
+
+
 @pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] != 10,
     reason="hc_mix_splitk's split-K epilogue GEMMs are tcgen05 (sm_100 family) only",
