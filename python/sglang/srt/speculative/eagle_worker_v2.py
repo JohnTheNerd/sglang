@@ -1760,7 +1760,10 @@ class EAGLEWorkerV2(BaseSpecWorker):
                         batch, plan, on_publish, pp_proxy_tensors
                     )
         else:
-            self.activate_step_by_batch(batch.seq_lens.shape[0])
+            if self.adaptive_controller is not None:
+                self.adaptive_controller.activate_step_by_batch(
+                    batch.seq_lens.shape[0], batch.reqs
+                )
 
             if batch.spec_info is None:
                 capture_mode = (

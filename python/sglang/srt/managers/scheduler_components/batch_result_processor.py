@@ -153,10 +153,14 @@ def _record_spec_verify(
     num_correct_drafts: int,
     block_accept_len: Optional[int],
     cap_len: Optional[int],
+    verify_width: Optional[int] = None,
 ) -> None:
     """Count one verify step in the per-request stats a response reports."""
     req.spec_verify_ct += 1
     req.spec_num_correct_drafts += num_correct_drafts
+    if (slot := getattr(req, "adaptive_spec_slot", None)) is not None:
+        assert verify_width is not None
+        slot.record(num_correct_drafts, verify_width)
     req.update_spec_correct_drafts_histogram(num_correct_drafts)
     if block_accept_len is not None:
         req.spec_num_block_accept_tokens += block_accept_len
@@ -1062,6 +1066,7 @@ class SchedulerBatchResultProcessor:
                     result.num_correct_drafts_per_req_cpu[i],
                     None if block_accept_lens is None else block_accept_lens[i],
                     None if cap_lens is None else cap_lens[i],
+                    result.speculative_num_draft_tokens,
                 )
 
     def _accept_grammar_tokens(
@@ -1252,6 +1257,7 @@ class SchedulerBatchResultProcessor:
                 accept_lens[i] - num_non_draft,
                 None if block_accept_lens is None else block_accept_lens[i],
                 None if cap_lens is None else cap_lens[i],
+                result.speculative_num_draft_tokens,
             )
             req.time_stats.set_last_decode_finish_time()
             req.output_ids.extend(accept_tokens)

@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
     from sglang.srt.layers.attention.base_attn_backend import AttentionBackend
+    from sglang.srt.managers.req import Req
     from sglang.srt.model_executor.cpu_graph_runner import CPUGraphRunner
     from sglang.srt.model_executor.runner import DecodeCudaGraphRunner
 
@@ -58,6 +59,10 @@ class AdaptiveSpecPolicy(Protocol):
     def set_cuda_graph_bs(self, cuda_graph_bs: list[int] | None) -> None: ...
 
     def get_steps_for_batch(self, batch_size: int) -> int: ...
+
+    request_local: bool
+
+    def get_steps_for_requests(self, reqs: list["Req"]) -> int: ...
 
     def on_verify_complete(
         self, num_correct_drafts_per_req: list[int], batch_size: int
@@ -119,8 +124,15 @@ class AdaptiveController:
         # Start on the initial step.
         self._activate(self.worker.speculative_num_steps)
 
-    def activate_step_by_batch(self, batch_size: int) -> None:
-        target = self.params.get_steps_for_batch(batch_size)
+    def activate_step_by_batch(
+        self, batch_size: int, reqs: list["Req"] | None = None
+    ) -> None:
+        if reqs and self.params.request_local:
+            if len(reqs) != batch_size:
+                raise ValueError("Adaptive request count must match decode batch size")
+            target = self.params.get_steps_for_requests(reqs)
+        else:
+            target = self.params.get_steps_for_batch(batch_size)
         if target != self.worker.speculative_num_steps:
             self._activate(target)
 

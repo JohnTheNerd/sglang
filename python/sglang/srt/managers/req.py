@@ -95,6 +95,7 @@ if TYPE_CHECKING:
     from sglang.srt.models.unlimited_ocr_v2_support.document_reuse import UocrReqState
     from sglang.srt.sampling.custom_logit_processor import PageGuardState
     from sglang.srt.session.session_controller import Session
+    from sglang.srt.speculative.adaptive_spec_params import RequestStepSlot
 
 logger = logging.getLogger(__name__)
 
@@ -698,6 +699,7 @@ class Req(ReqDllmMixin):
 
         # Per-request count of verification forward passes.
         self.spec_verify_ct = 0
+        self.adaptive_spec_slot: Optional[RequestStepSlot] = None
 
         # Per-request count of accepted draft tokens (excludes the bonus token).
         self.spec_num_correct_drafts = 0

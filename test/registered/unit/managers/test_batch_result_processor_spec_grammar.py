@@ -41,6 +41,7 @@ from sglang.srt.sampling.sampling_params import (
     REQUEST_REASONING_END_TOKEN_IDS_KEY,
     SamplingParams,
 )
+from sglang.srt.speculative.adaptive_spec_params import RequestStepSlot
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.test.ci.ci_register import register_cpu_ci
 from sglang.test.scheduler_test_utils import release_only_retirer
@@ -549,6 +550,25 @@ class TestFinishedMambaSpecCheckpoint(CustomTestCase):
 
 class TestEmitDecodeOutput(CustomTestCase):
     """emit_decode_output sends a queued spec result ahead of its retire."""
+
+    def test_adaptive_feedback_counted_once_across_emit_and_retire(self):
+        """Both paths must train exactly once on the completed round's width."""
+
+        def build():
+            reqs = [_make_running_req(str(i), terminate_after=99) for i in range(3)]
+            reqs[1].adaptive_spec_slot = RequestStepSlot(
+                2, {"candidate_steps": [1, 2, 3, 4], "ema_alpha": 0.5}
+            )
+            return reqs, _make_result(4, [1, 3, 1], list(range(12)))
+
+        split, reqs, _ = self._retire_whole_and_split(build)
+        slot = reqs[1].adaptive_spec_slot
+        self.assertEqual(slot.ema_accept_len, 1.5)
+        self.assertEqual(slot.depth_histogram, [0, 0, 0, 1, 0])
+        slot.record(1, 3)
+        self.assertEqual(
+            split.outputs[0].spec_depth_histogram, [None, [0, 0, 0, 1, 0], None]
+        )
 
     def _retire_whole_and_split(
         self, build: Callable[[], Tuple[List[Req], GenerationBatchResult]]

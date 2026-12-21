@@ -1,12 +1,14 @@
 import json
 import tempfile
 import unittest
+from types import SimpleNamespace
 
 from sglang.srt.speculative.adaptive_spec_params import (
     AdaptiveSpeculativeParams,
     AdaptiveStepSlot,
     resolve_candidate_steps_from_config,
 )
+from sglang.srt.speculative.spec_decoding_metrics import populate_spec_info
 from sglang.test.ci.ci_register import register_cpu_ci, register_xpu_ci
 from sglang.test.test_utils import CustomTestCase
 
@@ -242,6 +244,58 @@ class TestAdaptiveStepSlot(CustomTestCase):
 
 
 class TestAdaptiveSpeculativeParams(CustomTestCase):
+    def test_request_histories_survive_batch_changes(self):
+        cfg = {
+            "request_local": True,
+            "ema_alpha": 1,
+            "update_interval": 1,
+            "warmup_batches": 0,
+            "1": {"candidate_steps": [1, 2, 3, 4]},
+            "4": {"candidate_steps": [2]},
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+            json.dump(cfg, f)
+            f.flush()
+            params = AdaptiveSpeculativeParams(initial_steps=2, cfg_path=f.name)
+        params.set_cuda_graph_bs([1, 2, 4])
+        a, b, c = (SimpleNamespace(adaptive_spec_slot=None) for _ in range(3))
+        choose = params.get_steps_for_requests
+        self.assertEqual(choose([a]), 2)
+        a.adaptive_spec_slot.record(2, 3)
+        self.assertEqual(choose([a]), 3)
+        a.adaptive_spec_slot.record(3, 4)
+        self.assertEqual(choose([a]), 4)
+        # The scheduler's batch feedback must never train the next request.
+        self.assertIsNone(params.on_verify_complete([4], 1))
+        self.assertEqual(choose([b]), 2)
+        b.adaptive_spec_slot.record(0, 3)
+        self.assertEqual(choose([b]), 1)
+        self.assertEqual(choose([b, a]), 1)
+        self.assertEqual(choose([a, b]), 1)
+        self.assertEqual(choose([a, b, c]), 2)
+        self.assertEqual(choose([a]), 4)
+        self.assertEqual(choose([b]), 1)
+        self.assertEqual(choose([c]), 2)
+        a.adaptive_spec_slot.record(0, 5)
+        self.assertEqual(choose([a]), 1)
+
+        # The launch width and current width both differ from prior widths.
+        info = {}
+        populate_spec_info(
+            info,
+            num_draft_tokens=3,
+            completion_tokens=8,
+            verify_ct=3,
+            num_correct_drafts=5,
+            num_cap_tokens=None,
+            num_block_accept_tokens=None,
+            correct_drafts_histogram=None,
+            cap_lens_histogram=None,
+            depth_histogram=a.adaptive_spec_slot.depth_histogram,
+        )
+        self.assertEqual(info["spec_num_proposed_drafts"], 9)
+        self.assertEqual(info["spec_accept_rate"], 5 / 9)
+
     def test_config_file(self):
         with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
             json.dump(

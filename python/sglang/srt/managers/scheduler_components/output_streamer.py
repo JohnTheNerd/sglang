@@ -219,8 +219,10 @@ class SchedulerOutputStreamer:
             if output_time_stats is not None:
                 stats.update(output_time_stats.to_meta_info())
         if not self.spec_algorithm.is_none():
+            slot = getattr(req, "adaptive_spec_slot", None)
             populate_spec_info(
                 stats,
+                depth_histogram=slot.depth_histogram if slot is not None else None,
                 num_draft_tokens=get_spec().speculative_num_draft_tokens,
                 completion_tokens=completion_tokens,
                 verify_ct=req.spec_verify_ct,
@@ -493,6 +495,7 @@ class _GenerationStreamAccumulator:
     spec_num_block_accept_tokens: list = field(default_factory=list)
     spec_num_cap_tokens: list = field(default_factory=list)
     spec_correct_drafts_histogram: list = field(default_factory=list)
+    spec_depth_histogram: Optional[list] = None
     spec_cap_lens_histogram: list = field(default_factory=list)
     # Spliced document-overlap tokens per request (Unlimited-OCR v2 only).
     uocr_forced_tokens: list = field(default_factory=list)
@@ -725,6 +728,13 @@ class _GenerationStreamAccumulator:
             self.spec_num_block_accept_tokens.append(req.spec_num_block_accept_tokens)
             self.spec_num_cap_tokens.append(req.spec_num_cap_tokens)
             self.spec_correct_drafts_histogram.append(req.spec_correct_drafts_histogram)
+            slot = getattr(req, "adaptive_spec_slot", None)
+            if slot is not None:
+                if self.spec_depth_histogram is None:
+                    self.spec_depth_histogram = [None] * (len(self.spec_verify_ct) - 1)
+                self.spec_depth_histogram.append(slot.depth_histogram.copy())
+            elif self.spec_depth_histogram is not None:
+                self.spec_depth_histogram.append(None)
             self.spec_cap_lens_histogram.append(req.spec_cap_lens_histogram)
 
         if self.return_logprob:
@@ -911,6 +921,7 @@ class _GenerationStreamAccumulator:
             spec_num_block_accept_tokens=self.spec_num_block_accept_tokens,
             spec_num_cap_tokens=self.spec_num_cap_tokens,
             spec_correct_drafts_histogram=self.spec_correct_drafts_histogram,
+            spec_depth_histogram=self.spec_depth_histogram,
             spec_cap_lens_histogram=self.spec_cap_lens_histogram,
             finished_reasons=self.finished_reasons,
             output_ids_flat=self.output_ids_flat,

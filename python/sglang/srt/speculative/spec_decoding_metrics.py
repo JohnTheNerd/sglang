@@ -32,6 +32,7 @@ def populate_spec_info(
     num_block_accept_tokens: Optional[int],
     correct_drafts_histogram: Optional[List[int]],
     cap_lens_histogram: Optional[List[int]],
+    depth_histogram: Optional[List[int]] = None,
 ) -> None:
     """Add a finished request's acceptance rate and length metrics, from its
     counters (None for a counter the scheduler did not send) and the
@@ -40,7 +41,11 @@ def populate_spec_info(
     if verify_ct <= 0:
         return
     # Total number of proposed draft tokens per request.
-    num_proposed_drafts = verify_ct * (num_draft_tokens - 1)
+    if depth_histogram is not None:
+        num_proposed_drafts = sum(i * n for i, n in enumerate(depth_histogram))
+        meta_info["spec_depth_histogram"] = depth_histogram
+    else:
+        num_proposed_drafts = verify_ct * (num_draft_tokens - 1)
 
     # Calculate per-request acceptance rate and average acceptance length.
     if num_proposed_drafts > 0:

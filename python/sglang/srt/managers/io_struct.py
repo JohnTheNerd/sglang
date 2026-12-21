@@ -2016,6 +2016,7 @@ class BatchTokenIDOutput(BaseBatchReq, kw_only=True):
     spec_num_cap_tokens: Optional[List[int]] = None
     # Acceptance histogram
     spec_correct_drafts_histogram: Optional[List[List[int]]] = None
+    spec_depth_histogram: Optional[List[Optional[List[int]]]] = None
     spec_cap_lens_histogram: Optional[List[List[int]]] = None
 
     # Scheduler-side flat assembly of prompt top logprobs for requests with
@@ -2108,6 +2109,7 @@ class BatchStrOutput(BaseBatchReq, kw_only=True):
     spec_num_cap_tokens: Optional[List[int]] = None
     # Acceptance histogram
     spec_correct_drafts_histogram: Optional[List[List[int]]] = None
+    spec_depth_histogram: Optional[List[Optional[List[int]]]] = None
     spec_cap_lens_histogram: Optional[List[List[int]]] = None
 
     # Detokenizer pass-through for the scheduler-side flat prompt top logprob

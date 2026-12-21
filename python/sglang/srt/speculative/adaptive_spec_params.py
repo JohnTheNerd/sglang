@@ -18,6 +18,7 @@ from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.utils import log_info_on_rank0
 
 if TYPE_CHECKING:
+    from sglang.srt.managers.req import Req
     from sglang.srt.server_args import ServerArgs
 
 logger = logging.getLogger(__name__)
@@ -128,6 +129,12 @@ def _load_adaptive_config(
             'BS key, e.g. {"1": {"candidate_steps": [1,3,7]}}. '
             f"Got keys: {list(cfg.keys())}"
         )
+    if not isinstance(cfg.get("request_local", False), bool):
+        raise ValueError("request_local must be a boolean")
+    if cfg.get("request_local") and any(
+        0 in entry["candidate_steps"] for entry in bs_entries.values()
+    ):
+        raise ValueError("request_local requires positive draft depths")
     return cfg, bs_entries
 
 
@@ -264,6 +271,20 @@ class AdaptiveStepSlot:
         return False
 
 
+class RequestStepSlot(AdaptiveStepSlot):
+    """Lives on the request, including across batch changes and retractions."""
+
+    def __init__(self, initial_steps: int, cfg: dict):
+        super().__init__(initial_steps, cfg)
+        self.depth_histogram = [0] * (max(self.candidate_steps) + 1)
+
+    def record(self, accepted: int, width: int) -> None:
+        # Overlap can put the worker one round ahead of the CPU. Always use
+        # the width of the completed verification, excluding the bonus.
+        self.depth_histogram[width - 1] += 1
+        self.update([accepted])
+
+
 class AdaptiveSpeculativeParams:
     """Routes ``batch_size`` to the correct per-BS slot.
 
@@ -276,6 +297,8 @@ class AdaptiveSpeculativeParams:
         cfg_path: str | None = None,
     ):
         cfg, bs_entries = _load_adaptive_config(cfg_path)
+        self.request_local = cfg.get("request_local", False)
+        self._initial_steps = initial_steps
         self._bs_list: list[int] = sorted(bs_entries)
         self._slots: dict[int, AdaptiveStepSlot] = {}
         self._cuda_graph_bs: list[int] | None = None
@@ -287,6 +310,14 @@ class AdaptiveSpeculativeParams:
             )
 
         first_slot = self._slots[self._bs_list[0]]
+        if self.request_local:
+            # One history per request across all batch sizes. The first
+            # slot supplies the policy, other slots constrain graph shapes.
+            self._request_cfg = {
+                **cfg,
+                **bs_entries[self._bs_list[0]],
+                "candidate_steps": self.candidate_steps,
+            }
         log_info_on_rank0(
             logger,
             f"AdaptiveSpeculativeParams initialized: "
@@ -305,6 +336,21 @@ class AdaptiveSpeculativeParams:
     def get_steps_for_batch(self, batch_size: int) -> int:
         return self._route(batch_size).current_steps
 
+    def get_steps_for_requests(self, reqs: list[Req]) -> int:
+        """Choose one legal graph width without pooling acceptance history."""
+        preferences = []
+        for req in reqs:
+            if req.adaptive_spec_slot is None:
+                req.adaptive_spec_slot = RequestStepSlot(
+                    self._initial_steps, self._request_cfg
+                )
+            preferences.append(req.adaptive_spec_slot.current_steps)
+        # A dense batch must use a single width. Take the lower median,
+        # breaking ties toward less speculative work.
+        preferred = sorted(preferences)[(len(preferences) - 1) // 2]
+        legal = self._route(len(reqs)).candidate_steps
+        return min(legal, key=lambda step: abs(step - preferred))
+
     def on_verify_complete(
         self, num_correct_drafts_per_req: list[int], batch_size: int
     ) -> int | None:
@@ -312,6 +358,9 @@ class AdaptiveSpeculativeParams:
 
         Returns the new step if a switch is warranted, else ``None``.
         """
+        if self.request_local:
+            # The result processor updates each request exactly once.
+            return None
         params = self._route(batch_size)
         if params.update(num_correct_drafts_per_req):
             return params.current_steps
