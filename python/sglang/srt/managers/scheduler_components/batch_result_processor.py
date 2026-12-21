@@ -1377,6 +1377,7 @@ class SchedulerBatchResultProcessor:
                 num_accept_tokens=num_generated_tokens,
                 num_block_accept_tokens=result.num_block_accept_tokens,
                 num_cap_tokens=result.num_cap_tokens,
+                verify_width=result.speculative_num_draft_tokens,
             )
         if get_observability().enable_metrics:
             self.metrics_collector.increment_decode_cuda_graph_pass(

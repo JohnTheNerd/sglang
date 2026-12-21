@@ -294,6 +294,7 @@ class SchedulerMetricsReporter:
         # `*_correct_drafts` counts accepted draft proposals only.
         self.spec_num_accept_tokens = 0  # per-log-interval
         self.spec_num_correct_drafts = 0
+        self.spec_num_proposed_drafts = 0
         self.spec_num_forward_ct = 0
         self.spec_total_num_accept_tokens = 0  # lifetime
         self.spec_total_num_forward_ct = 0
@@ -555,7 +556,17 @@ class SchedulerMetricsReporter:
         num_accept_tokens: int,
         num_block_accept_tokens: int = 0,
         num_cap_tokens: int = 0,
+        verify_width: Optional[int] = None,
     ):
+        # Adaptive depth can change inside one logging interval. Count each
+        # completed result's proposals, excluding the bonus token. With overlap
+        # the worker may already have switched to a different width.
+        if verify_width is None:
+            spec = get_spec()
+            verify_width = spec.speculative_num_draft_tokens or (
+                (spec.speculative_num_steps or 0) + 1
+            )
+        self.spec_num_proposed_drafts += bs * max(verify_width - 1, 0)
         self.spec_num_accept_tokens += num_accept_tokens
         self.spec_num_correct_drafts += num_correct_drafts
         self.spec_num_forward_ct += bs
@@ -718,6 +729,7 @@ class SchedulerMetricsReporter:
         self.num_generated_tokens = 0
         self.spec_num_accept_tokens = 0
         self.spec_num_correct_drafts = 0
+        self.spec_num_proposed_drafts = 0
         self.spec_num_forward_ct = 0
         self.spec_total_num_accept_tokens = 0
         self.spec_total_num_forward_ct = 0
@@ -969,14 +981,10 @@ class SchedulerMetricsReporter:
             spec_block_accept_length = 0
         else:
             spec_accept_length = self.spec_num_accept_tokens / self.spec_num_forward_ct
-            num_correct_drafts = self.spec_num_correct_drafts
-            if get_spec().speculative_num_draft_tokens:
-                draft_per_round = get_spec().speculative_num_draft_tokens - 1
-            else:
-                draft_per_round = get_spec().speculative_num_steps or 0
-            total_draft_tokens = self.spec_num_forward_ct * draft_per_round
             spec_accept_rate = (
-                num_correct_drafts / total_draft_tokens if total_draft_tokens > 0 else 0
+                self.spec_num_correct_drafts / self.spec_num_proposed_drafts
+                if self.spec_num_proposed_drafts
+                else 0
             )
             spec_cap_length = (
                 self.spec_num_cap_tokens / self.spec_num_forward_ct
@@ -997,6 +1005,7 @@ class SchedulerMetricsReporter:
             self.spec_total_num_accept_tokens += self.spec_num_accept_tokens
             self.spec_total_num_forward_ct += self.spec_num_forward_ct
             self.spec_num_accept_tokens = self.spec_num_correct_drafts = 0
+            self.spec_num_proposed_drafts = 0
             self.spec_num_forward_ct = 0
             self.spec_num_block_accept_tokens = 0
             self.spec_num_cap_tokens = 0

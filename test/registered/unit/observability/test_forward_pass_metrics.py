@@ -399,6 +399,44 @@ def _make_reporter(test, scheduler) -> SchedulerMetricsReporter:
     )
 
 
+class TestSpecAcceptanceWindow(CustomTestCase):
+    def test_count_proposals_at_completed_width(self):
+        scheduler = SimpleNamespace(
+            spec_algorithm=SpeculativeAlgorithm.EAGLE,
+            running_batch=SimpleNamespace(reqs=[object()], forward_iter=None),
+            forward_ct=0,
+            waiting_queue=[],
+            disaggregation_mode=DisaggregationMode.NULL,
+            pool_stats_observer=Mock(),
+            kv_events_publisher=Mock(),
+        )
+        pool_stats = scheduler.pool_stats_observer.get_pool_stats.return_value
+        pool_stats.get_decode_usage_msg_parts.return_value = []
+        reporter = _make_reporter(self, scheduler)
+        module = SchedulerMetricsReporter.__module__
+
+        def check_rate(rate):
+            with self.assertLogs(module, level="INFO") as logs:
+                reporter.report_decode_stats(can_run_cuda_graph=True)
+            self.assertIn(f"accept rate: {rate:.2f},", " ".join(logs.output))
+
+        # Four proposals on one row, two on each of two rows. Using the
+        # last width for all three rows would report seven out of six.
+        reporter.update_spec_metrics(1, 4, 5, verify_width=5)
+        reporter.update_spec_metrics(2, 3, 5, verify_width=3)
+        check_rate(7 / 8)
+        reporter.update_spec_metrics(1, 0, 1, verify_width=1)
+        check_rate(0)
+        reporter.update_spec_metrics(1, 1, 2, verify_width=2)
+        reporter.reset_metrics()
+        with patch(
+            f"{module}.get_spec",
+            return_value=SimpleNamespace(speculative_num_draft_tokens=3),
+        ):
+            reporter.update_spec_metrics(1, 1, 2)
+        check_rate(0.5)
+
+
 class TestForwardPassMetrics(unittest.TestCase):
     def setUp(self):
         self.scheduler = types.SimpleNamespace()
