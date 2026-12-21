@@ -123,6 +123,8 @@ celerybeat.pid
 
 # Environments
 .env
+/run.local.env
+/models/
 .venv
 env/
 venv/
