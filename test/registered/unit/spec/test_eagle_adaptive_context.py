@@ -5,7 +5,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from sglang.srt.runtime_context import get_context
+from sglang.srt.model_executor.cuda_graph_config import CudaGraphConfig, PhaseConfig
+from sglang.srt.runtime_context import get_context, get_exec
 from sglang.srt.speculative import eagle_worker_v2 as eagle
 from sglang.test.ci.ci_register import register_cpu_ci
 from sglang.test.test_utils import CustomTestCase
@@ -84,7 +85,12 @@ class TestEagleAdaptiveContext(CustomTestCase):
         )
         with (
             get_context().override_server_args(
-                cuda_graph_bs_decode=[16, 32, 48, 64], disable_cuda_graph=False
+                cuda_graph_config=CudaGraphConfig(
+                    decode=PhaseConfig(
+                        backend="full", bs=[16, 32, 48, 64], max_bs=64
+                    )
+                ),
+                disable_cuda_graph=False,
             ),
             patch.object(eagle.BaseSpecWorker, "init_cuda_graphs"),
             patch.object(
@@ -155,6 +161,30 @@ class TestEagleAdaptiveContext(CustomTestCase):
             self.worker.build_adaptive_runtime_state(0, 1)
         self.assertEqual(self.active, [])
         self.worker._target_worker.model_runner._get_attention_backend.assert_not_called()
+
+    def test_pruned_capture_restores_resolved_graph_config(self):
+        """The runners read resolved decode sizes even with no explicit CLI list."""
+        dw = self.worker._draft_worker
+        dw.draft_runner = SimpleNamespace(
+            draft_attn_backend=dw.draft_attn_backend,
+            attn_backend=dw.draft_extend_attn_backend,
+        )
+        dw.speculative_num_steps = 5
+        dw.speculative_num_draft_tokens = 6
+        dw._rebuild_topk1_chain_buffers = lambda: None
+        with self.mocked_runtime():
+            original = get_exec().graph.cuda_graph_config
+            with self.assertRaisesRegex(RuntimeError, "capture failed"):
+                with eagle.EAGLEWorkerV2._override_worker_state(
+                    self.worker, 3, 4, cuda_graph_bs=[16, 32]
+                ):
+                    graph = get_exec().graph.cuda_graph_config
+                    self.assertEqual(graph.decode.bs, [16, 32])
+                    self.assertEqual(graph.decode.max_bs, 32)
+                    self.assertEqual(graph.prefill, original.prefill)
+                    raise RuntimeError("capture failed")
+            self.assertIs(get_exec().graph.cuda_graph_config, original)
+            self.assertEqual(original.decode.bs, [16, 32, 48, 64])
 
 
 if __name__ == "__main__":

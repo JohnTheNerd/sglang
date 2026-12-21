@@ -38,6 +38,7 @@ from sglang.srt.model_executor.cuda_graph_config import (
     Backend,
     Phase,
     check_cuda_graph_backend,
+    with_phase,
 )
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, PPProxyTensors
 from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
@@ -1726,7 +1727,7 @@ class EAGLEWorkerV2(BaseSpecWorker):
                 cuda_graph_bs=(
                     None
                     if check_cuda_graph_backend(Phase.DECODE, Backend.DISABLED)
-                    else get_exec().graph.cuda_graph_bs_decode
+                    else get_exec().graph.cuda_graph_config.decode.bs
                 ),
             )
 
@@ -2231,6 +2232,7 @@ class EAGLEWorkerV2(BaseSpecWorker):
     ):
         """Temporarily override server_args and worker attributes for graph capture."""
         dw = self._draft_worker
+        graph_config = get_exec().graph.cuda_graph_config
         backup = (
             self.speculative_num_steps,
             self.speculative_num_draft_tokens,
@@ -2258,13 +2260,19 @@ class EAGLEWorkerV2(BaseSpecWorker):
             speculative_num_draft_tokens=speculative_num_draft_tokens,
         )
         if cuda_graph_bs is not None:
-            # BS-aware adaptive spec may prune cuda_graph_bs to an empty list
-            # for steps that no BS range uses (e.g. step=1). Disable graph
-            # capture for those steps; restore in finally so subsequent steps
-            # are not affected.
+            # The graph runners consume the resolved phase config. Updating
+            # only the CLI list still captures every batch size at each depth.
+            phase_config = with_phase(
+                graph_config,
+                Phase.DECODE,
+                bs=cuda_graph_bs,
+                max_bs=max(cuda_graph_bs, default=0),
+                **({"backend": Backend.DISABLED} if not cuda_graph_bs else {}),
+            )
             get_context().override(
                 "adaptive_spec.capture_override",
                 cuda_graph_bs_decode=cuda_graph_bs,
+                cuda_graph_config=phase_config,
                 **({"disable_cuda_graph": True} if not cuda_graph_bs else {}),
             )
         dw._rebuild_topk1_chain_buffers()
@@ -2289,6 +2297,7 @@ class EAGLEWorkerV2(BaseSpecWorker):
                 speculative_num_steps=backup[10],
                 speculative_num_draft_tokens=backup[11],
                 cuda_graph_bs_decode=backup[12],
+                cuda_graph_config=graph_config,
                 disable_cuda_graph=backup[13],
             )
             dw._rebuild_topk1_chain_buffers()
