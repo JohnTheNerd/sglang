@@ -958,6 +958,10 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
 
         # Init tensors
         reqs = self.reqs
+        if len(reqs) == 1 and get_exec().offload.ple_offload_backend == "ssd":
+            from sglang.srt.layers.ple_ssd import queue_next
+
+            queue_next(reqs[0])
         input_ids = [r.get_extend_ids() for r in reqs]
         extend_num_tokens = sum(len(ids) for ids in input_ids)
         seq_lens = [r.extend_end for r in reqs]

@@ -717,6 +717,17 @@ class Qwen4ExpNGramEmbedding(nn.Module):
         )
         ngram_prefix = f"{prefix}.ngram_embedding" if prefix else "ngram_embedding"
         offload_embedding = bool(config.ple_offload_embedding)
+        if getattr(config, "ple_offload_backend", None) in ("ssd", "ssd-serial"):
+            if (
+                not offload_embedding
+                or self.ngram_size != 3
+                or self.heads_per_ngram != 8
+                or len(config.ple_layer_ids) != 1
+            ):
+                raise ValueError(
+                    "SSD PLE requires one offloaded layer with eight bigram "
+                    "and eight trigram heads"
+                )
         if get_memory().enable_hi_engram:
             embedding_cls = HiCacheVocabParallelEmbedding
         else:
@@ -744,6 +755,7 @@ class Qwen4ExpNGramEmbedding(nn.Module):
                 ngram_embedding,
                 backend=getattr(config, "ple_offload_backend", "pinned"),
                 table_dir=getattr(config, "ple_offload_dir", None),
+                eos=self.eos_token_id,
             )
         self.ngram_embedding = ngram_embedding
 
@@ -1040,6 +1052,7 @@ class Qwen4ExpPinnedHostEmbedding(VocabParallelEmbedding):
         *,
         backend: str = "pinned",
         table_dir: Optional[str] = None,
+        eos: Optional[int] = None,
     ) -> None:
         nn.Module.__init__(self)
         if not isinstance(embedding.quant_method, UnquantizedEmbeddingMethod):
@@ -1060,6 +1073,23 @@ class Qwen4ExpPinnedHostEmbedding(VocabParallelEmbedding):
         # The unquantized CUDA post-load hook is a no-op. Exclude this CPU-only
         # table so the generic loader does not stage it back to GPU unnecessarily.
         self.quant_method = None
+
+        self.ssd = None
+        if backend in ("ssd", "ssd-serial"):
+            from sglang.srt.layers.ple_ssd import SSDReader
+            from sglang.srt.runtime_context import get_exec
+
+            if not _is_cuda or eos is None:
+                raise ValueError("SSD PLE requires CUDA and a configured EOS")
+            self.ssd = SSDReader(
+                embedding, table_dir, get_exec().offload.ple_ssd_cache_mib, eos
+            )
+            self.weight = nn.Parameter(
+                torch.empty(0, device="cpu", dtype=torch.bfloat16), requires_grad=False
+            )
+            self.register_buffer("weight_scale", embedding.weight_scale, persistent=True)
+            del embedding.weight
+            return
 
         source_weight = embedding.weight
         host_table = allocate_ple_host_table(
@@ -1139,6 +1169,9 @@ class Qwen4ExpPinnedHostEmbedding(VocabParallelEmbedding):
 
         flat_ids = input_ids.reshape(-1).long()
         if flat_ids.numel():
+            if self.ssd is not None:
+                self.ssd.gather(flat_ids, output)
+                return output
             table, ids = self.weight, flat_ids
             vocab_start = self.shard_indices.org_vocab_start_index
             vocab_end = self.shard_indices.org_vocab_end_index
@@ -2650,6 +2683,7 @@ class Qwen4ExpForConditionalGeneration(Qwen3VLForConditionalGeneration):
         loaded_weight: torch.Tensor,
         buffers: dict,
         loaded_buffers: Set[str],
+        ssd_reader=None,
     ) -> bool:
         if ".ple.ple_embedding." not in name:
             return False
@@ -2673,6 +2707,13 @@ class Qwen4ExpForConditionalGeneration(Qwen3VLForConditionalGeneration):
                 f"Shape mismatch for {name}: expected {tuple(buffer.shape)}, "
                 f"got {tuple(loaded_weight.shape)}"
             )
+        if ssd_reader is not None:
+            # The original FP8 scale belongs to the discarded table. BF16
+            # rows from the alternate checkpoint already have their full value.
+            if buffer_name == "weight_scale":
+                loaded_weight = torch.ones_like(loaded_weight)
+            else:
+                ssd_reader.validate_hash(buffer_name, loaded_weight)
         buffer.copy_(loaded_weight.to(device=buffer.device, dtype=buffer.dtype))
         loaded_buffers.add(name)
         return True
@@ -2782,6 +2823,9 @@ class Qwen4ExpForConditionalGeneration(Qwen3VLForConditionalGeneration):
             if ple_mod is None:
                 return False
             emb = ple_mod.ngram_embedding
+            if isinstance(emb, Qwen4ExpPinnedHostEmbedding) and emb.ssd is not None:
+                loaded_shard_params.add(f"{mod_prefix}.ngram_embedding.weight")
+                return True
             if (
                 loaded_weight.dtype == torch.float8_e4m3fn
                 and emb.weight.dtype != torch.float8_e4m3fn
@@ -2852,6 +2896,15 @@ class Qwen4ExpForConditionalGeneration(Qwen3VLForConditionalGeneration):
         loaded_params: Set[str] = set()
         loaded_buffers: Set[str] = set()
         loaded_shard_params: Set[str] = set()
+        ssd_reader = next(
+            (
+                mod.ngram_embedding.ssd
+                for mod in ple_modules.values()
+                if isinstance(mod.ngram_embedding, Qwen4ExpPinnedHostEmbedding)
+                and mod.ngram_embedding.ssd is not None
+            ),
+            None,
+        )
         skipped_visual_count = 0
 
         for name, loaded_weight in weights:
@@ -2878,7 +2931,7 @@ class Qwen4ExpForConditionalGeneration(Qwen3VLForConditionalGeneration):
                 continue
 
             if self._load_qwen4_exp_ple_buffer(
-                name, loaded_weight, buffers, loaded_buffers
+                name, loaded_weight, buffers, loaded_buffers, ssd_reader
             ):
                 continue
             if load_qwen4_exp_ple_shard(name, loaded_weight):
@@ -3023,6 +3076,8 @@ class Qwen4ExpForConditionalGeneration(Qwen3VLForConditionalGeneration):
                         continue
             loaded_params.add(name)
 
+        if ssd_reader is not None:
+            ssd_reader.check_hashes_loaded()
         loaded_params.update(loaded_buffers)
         loaded_params.update(loaded_shard_params)
 

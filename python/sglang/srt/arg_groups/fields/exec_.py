@@ -1310,10 +1310,15 @@ class ExecOffload(msgspec.Struct):
             "directly; use it on unified-memory devices (e.g. GB10 / DGX Spark) "
             "where pinned host memory comes out of the same pool as the model "
             "weights. Requires a device that reports "
-            "cudaDevAttrPageableMemoryAccess (GB10, or HMM).",
-            choices=["pinned", "file"],
+            "cudaDevAttrPageableMemoryAccess (GB10, or HMM). Experimental "
+            "'ssd' reads a separate BF16 checkpoint under --ple-offload-dir "
+            "with Linux AIO and prompt lookahead. 'ssd-serial' disables lookahead.",
+            choices=["pinned", "file", "ssd", "ssd-serial"],
         ),
     ] = "pinned"
+    ple_ssd_cache_mib: A[
+        int, "Total BF16 row cache payload across TP ranks for SSD PLE, in MiB."
+    ] = 4096
     ple_offload_dir: A[
         Optional[str],
         Arg(

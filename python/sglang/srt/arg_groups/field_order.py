@@ -492,6 +492,7 @@ POSITIONAL_FIELD_ORDER = (
     "msprobe_dump_config",
     "ple_offload_embedding",
     "ple_offload_backend",
+    "ple_ssd_cache_mib",
     "ple_offload_dir",
     "disaggregation_enable_kv_checksum",
     "enable_pd_role_switch",

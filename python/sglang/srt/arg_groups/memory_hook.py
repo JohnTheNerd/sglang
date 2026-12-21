@@ -76,6 +76,16 @@ def handle_offload_compatibility(server_args: Any) -> None:
             "would stage the pinned PLE embedding back to the device."
         )
 
+    if cfg.ple_offload_backend in ("ssd", "ssd-serial") and (
+        cfg.ple_offload_embedding is False
+        or cfg.enable_hi_engram
+        or not cfg.ple_offload_dir
+        or cfg.ple_ssd_cache_mib < 1
+    ):
+        raise ValueError(
+            "SSD PLE requires --ple-offload-embedding, --ple-offload-dir "
+            "and a positive --ple-ssd-cache-mib without --enable-hi-engram"
+        )
     if cfg.ple_offload_backend == "file" and cfg.ple_offload_embedding is False:
         raise ValueError(
             "--ple-offload-backend file requires --ple-offload-embedding: "
