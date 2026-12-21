@@ -787,6 +787,39 @@ class TestQwen4ReasoningParser(CustomTestCase):
                             self._stream(parser, text, cuts), (reasoning, content), cuts
                         )
 
+    def test_qwen4_close_id_across_stream_boundaries(self):
+        pieces = ["plan", "</thi", "nk>", "more", "</think>", "answer", "</think>"]
+        tokenizer = SimpleNamespace(
+            special_tokens={"</think>": 4},
+            decode=lambda ids: "".join(pieces[i] for i in ids),
+        )
+        ids = list(range(len(pieces)))
+        for incremental in (True, False):
+            for stream in (True, False):
+                for cut in range(1, len(ids)):
+                    with self.subTest(incremental=incremental, stream=stream, cut=cut):
+                        parser = ReasoningParser(
+                            "qwen4", stream, True, tokenizer=tokenizer
+                        )
+                        parts = []
+                        for start, end in ((0, cut), (cut, len(ids))):
+                            # The cumulative list may already contain future IDs.
+                            parser.observe_output_ids(
+                                ids[start:end] if incremental else ids,
+                                incremental=incremental,
+                                completion_tokens=end,
+                            )
+                            parts.append(
+                                parser.parse_stream_chunk("".join(pieces[start:end]))
+                            )
+                        parts.append(parser.parse_stream_end())
+                        self.assertEqual(
+                            "".join(r or "" for r, _ in parts), "plan</think>more"
+                        )
+                        self.assertEqual(
+                            "".join(a or "" for _, a in parts), "answer</think>"
+                        )
+
     def test_buffered_reasoning_is_sent_with_the_think_end(self):
         """stream_reasoning=False sends no reasoning until the block closes."""
         parser = ReasoningParser("qwen4", stream_reasoning=False, force_reasoning=True)

@@ -3286,6 +3286,7 @@ class OpenAIServingChat(OpenAIServingBase):
                         tokenizer=self.tokenizer_manager.tokenizer,
                         tool_call_parser_active=self._tool_call_parsing_active(request),
                     )
+                    parser.observe_output_ids(ret_item.get("output_ids"))
                     reasoning_text, text = parser.parse_non_stream(text)
                     answer_started = self._answer_started(parser)
                 except Exception as e:
@@ -3696,6 +3697,11 @@ class OpenAIServingChat(OpenAIServingBase):
                 tool_call_parser_active=self._tool_call_parsing_active(request),
             )
         reasoning_parser = reasoning_parser_dict[index]
+        reasoning_parser.observe_output_ids(
+            content.get("output_ids"),
+            incremental=get_serving().incremental_streaming_output,
+            completion_tokens=content.get("meta_info", {}).get("completion_tokens"),
+        )
         reasoning_text, normal_text = reasoning_parser.parse_stream_chunk(delta)
         if finish_reason_type is not None and finish_reason_type != "abort":
             end_reasoning_text, end_normal_text = reasoning_parser.parse_stream_end()

@@ -302,6 +302,39 @@ class NonHarmonyStreamTestCase(CustomTestCase):
                 )
                 self.assertEqual(deltas, stream_item["arguments"])
 
+    def test_qwen4_reasoning_ends_only_at_control_id(self):
+        serving = make_serving()
+        serving.reasoning_parser = "qwen4"
+        serving.tool_call_parser = None
+        serving.tokenizer_manager.tokenizer = SimpleNamespace(
+            special_tokens={"</think>": 4},
+            decode=lambda ids: "".join(["A", "</", "think>", "B"][i] for i in ids),
+        )
+        request = ResponsesRequest(model="x", input="hi", stream=True, store=False)
+        chunks = [
+            engine_chunk("A</think>B", 4),
+            engine_chunk("A</think>B</think>Title", 6, finish=True),
+        ]
+        chunks[0]["output_ids"] = list(range(4))
+        chunks[1]["output_ids"] = list(range(6))
+        full_items = serving._make_response_output_items(
+            request,
+            chunks[-1]["text"],
+            serving.tokenizer_manager.tokenizer,
+            require_reasoning=True,
+            output_ids=chunks[-1]["output_ids"],
+        )
+        self.assertEqual(full_items[-1].content[0].text, "Title")
+        events = StreamFixture(serving, request, require_reasoning=True).run(chunks)
+        self.assertEqual(
+            "".join(
+                p["delta"]
+                for p in event_payloads(events)
+                if p["type"] == "response.output_text.delta"
+            ),
+            "Title",
+        )
+
     def test_reasoning_parser_flushed_at_stream_end(self):
         """Bug regression: the stream loop never drained text the reasoning
         parser held back as a possible marker prefix, so a response whose text

@@ -1103,6 +1103,34 @@ class ServingChatTestCase(CustomTestCase):
         self.assertEqual(params["top_p"], 1.0)
         self.assertEqual(params["presence_penalty"], 0.0)
 
+    def test_qwen4_literal_close_cannot_publish_unfinished_reasoning(self):
+        # Both sequences decode to the same text, but only ID 14 is a
+        # protocol boundary. A literal close may also span several tokens.
+        vocab = {10: "A", 11: "</", 12: "think>", 13: "B", 14: "</think>", 15: "C"}
+        self.chat.reasoning_parser = "qwen4"
+        self.chat._reasoning_detector = ReasoningParser.DetectorMap["qwen4"]()
+        self.template_manager.chat_template_name = None
+        tokenizer = self.tm.tokenizer
+        tokenizer.special_tokens = {"</think>": 14}
+        tokenizer.decode.side_effect = lambda ids, **kw: "".join(vocab[i] for i in ids)
+        for stream in (False, True):
+            for ids, expected in (
+                ([10, 11, 12, 13], ("A</think>B", "")),
+                ([10, 14, 13], ("A", "B")),
+                ([10, 11, 12, 13, 14, 15, 11, 12], ("A</think>B", "C</think>")),
+            ):
+                with self.subTest(stream=stream, ids=ids):
+                    adapted, request = self._convert_rendered_as(
+                        "<think>", stream=stream
+                    )
+                    output = self._stopped_on_token(tokenizer.decode(ids), 7)
+                    output["output_ids"] = ids
+                    output["meta_info"]["completion_tokens"] = len(ids)
+                    _, reasoning, answer, _ = self._chat_outcome(
+                        adapted, request, output
+                    )
+                    self.assertEqual((reasoning, answer), expected)
+
     def test_qwen4_reasoning_followed_by_tool_call(self):
         self.chat.reasoning_parser = self.chat.tool_call_parser = "qwen4"
         self.chat._reasoning_detector = ReasoningParser.DetectorMap["qwen4"]()

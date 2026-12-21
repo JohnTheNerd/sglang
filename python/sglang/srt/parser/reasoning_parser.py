@@ -650,6 +650,7 @@ class Qwen4ReasoningDetector(BaseReasoningFormatDetector):
         continue_final_message: bool = False,
         previous_content: str = "",
         force_nonempty_content: bool = False,
+        tokenizer=None,
     ):
         super().__init__(
             "<think>",
@@ -674,13 +675,78 @@ class Qwen4ReasoningDetector(BaseReasoningFormatDetector):
         )
         # An echoed opening token is dropped only at the very start of the output.
         self._at_output_start = not self.previous_content
+        self._tokenizer = tokenizer
+        specials = getattr(tokenizer, "special_tokens", None)
+        self._close_id = (
+            specials.get(self.think_end_token) if isinstance(specials, dict) else None
+        )
+        self._ids = None
+        self._id_limit = 0
+        self._scanned = 0
+        self._literal_closes = 0
+        self._control_ordinal = None
+
+    def observe_output_ids(
+        self,
+        ids: Optional[list[int]],
+        *,
+        incremental: bool,
+        completion_tokens: Optional[int],
+    ) -> None:
+        """Use the original token stream when the native tokenizer is available."""
+        if not self._in_reasoning or self._close_id is None or ids is None:
+            return
+        if incremental:
+            if self._ids is None:
+                self._ids = []
+            self._ids.extend(ids)
+            self._id_limit = len(self._ids)
+        else:
+            # Intermediate cumulative chunks can share a growing list with
+            # the tokenizer manager. Only inspect the current event's prefix.
+            self._ids = ids
+            self._id_limit = len(ids)
+            if completion_tokens is not None:
+                self._id_limit = min(self._id_limit, completion_tokens)
+
+    def _partition_close(self, text: str) -> tuple[str, str, str]:
+        marker = self.think_end_token
+        if self._ids is None:
+            return text.partition(marker)
+        if marker not in text:
+            return text, "", ""
+
+        # Ordinary BPE tokens can spell the same string as the control ID.
+        # Count literal closes before that ID to handle both kinds in a
+        # single speculative step, preserving the original decoded whitespace.
+        if self._control_ordinal is None:
+            try:
+                end = self._ids.index(self._close_id, self._scanned, self._id_limit)
+            except ValueError:
+                self._scanned = self._id_limit
+            else:
+                prefix = self._tokenizer.decode(self._ids[:end])
+                self._control_ordinal = prefix.count(marker)
+
+        start = 0
+        seen = self._literal_closes
+        while (pos := text.find(marker, start)) >= 0:
+            start = pos + len(marker)
+            if seen == self._control_ordinal:
+                self._ids = None
+                return text[:pos], marker, text[start:]
+            seen += 1
+        # Buffered reasoning is scanned again with the next chunk.
+        if self.stream_reasoning:
+            self._literal_closes = seen
+        return text, "", ""
 
     def _detect_and_parse_impl(self, text: str) -> StreamingParseResult:
         if not self._in_reasoning:
             return StreamingParseResult(normal_text=text)
         if self._at_output_start:
             text = text.removeprefix(self.think_start_token)
-        reasoning_text, _, normal_text = text.partition(self.think_end_token)
+        reasoning_text, _, normal_text = self._partition_close(text)
         return StreamingParseResult(
             reasoning_text=reasoning_text, normal_text=normal_text
         )
@@ -702,9 +768,7 @@ class Qwen4ReasoningDetector(BaseReasoningFormatDetector):
             current_text = current_text.removeprefix(self.think_start_token)
             self._at_output_start = False
 
-        reasoning_text, end_token, normal_text = current_text.partition(
-            self.think_end_token
-        )
+        reasoning_text, end_token, normal_text = self._partition_close(current_text)
         if end_token:
             self._buffer = ""
             self._in_reasoning = False
@@ -2926,6 +2990,19 @@ class ReasoningParser:
                 )
 
         self.detector = detector_class(**kwargs)
+
+    def observe_output_ids(
+        self,
+        ids: Optional[list[int]],
+        *,
+        incremental: bool = False,
+        completion_tokens: Optional[int] = None,
+    ) -> None:
+        """Supply token boundaries before parsing the corresponding text."""
+        if isinstance(self.detector, Qwen4ReasoningDetector):
+            self.detector.observe_output_ids(
+                ids, incremental=incremental, completion_tokens=completion_tokens
+            )
 
     def parse_non_stream(self, full_text: str) -> Tuple[Optional[str], Optional[str]]:
         """Non-streaming call: one-time parsing"""
