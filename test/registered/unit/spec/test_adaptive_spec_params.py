@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 from sglang.srt.speculative.adaptive_spec_params import (
@@ -276,6 +277,35 @@ class TestAdaptiveStepSlot(CustomTestCase):
 
 
 class TestAdaptiveSpeculativeParams(CustomTestCase):
+    def test_windowed_policy_uses_same_depth_and_counts_every_result(self):
+        path = (
+            Path(__file__).resolve().parents[4]
+            / "examples/runtime/engine/adaptive_request_local.json"
+        )
+        policy = AdaptiveSpeculativeParams(initial_steps=2, cfg_path=str(path))
+        policy.set_cuda_graph_bs([1, 2, 4, 8])
+        choose = policy.get_steps_for_requests
+        a, b = (SimpleNamespace(adaptive_spec_slot=None) for _ in range(2))
+        self.assertEqual(choose([a]), 4)
+        slot = a.adaptive_spec_slot
+        # The initial probe averages one accepted draft, so choose two.
+        for _ in range(23):
+            slot.record(1, 5)
+        self.assertEqual(choose([a, b]), 2)
+        for _ in range(32):
+            slot.record(0, 3)
+        self.assertEqual(choose([a]), 4)
+        slot.record(1, 5)
+        self.assertEqual(choose([a]), 2)
+        slot.record(4, 5)  # A late result from the previous depth.
+        for _ in range(127):
+            slot.record(2, 3)
+        self.assertEqual(choose([a]), 2)
+        slot.record(2, 3)
+        self.assertEqual(choose([a]), 3)
+        self.assertEqual(slot.depth_histogram, [0, 0, 160, 0, 25])
+        self.assertEqual(choose([b]), 4)
+
     def test_window_mean_ignores_order_and_short_dips(self):
         cfg = {
             "request_local": True,

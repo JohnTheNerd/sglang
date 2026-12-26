@@ -59,7 +59,7 @@ The server accepts model aliases for this one checkpoint. Chat defaults to `xhig
 
 - **Model and embeddings.** Humming runs the asymmetric INT5 experts. By default, the two ranks split the checkpoint's FP8 engram tables in pinned host RAM and gather the rows each token needs. We also tested the [experimental BF16 reader](#optional-bf16-engrams) on NVLink.
 - **Context.** The launcher uses FP8 E5M2 for the full-window KV cache and BF16 for QSA scoring. The 1,280-token prefill chunks leave room for vision and graph replay on the tested pair.
-- **Decode.** The [adaptive MTP policy](examples/runtime/engine/adaptive_request_local.json) starts a solo request at two draft steps and adjusts between one and four based on its own acceptance history. Batches of two to eight use two steps.
+- **Decode.** The [adaptive MTP policy](examples/runtime/engine/adaptive_request_local.json) tries four drafts for the first 24 solo verification rounds. It chooses a depth from one to four using the average number of accepted drafts per round, then reconsiders every 128 matching rounds. Batches of two to eight use two steps. See [how the averaging works](docs/docs/advanced_features/adaptive_speculative_decoding.mdx#request-local-history).
 
 ### Transport selection
 
@@ -132,13 +132,17 @@ Double buffering overlapped some first-pass reads with model computation. Repeat
 
 ## Reproduce the measurements
 
+The transport table used the [earlier exponential moving average policy](examples/runtime/engine/adaptive_request_local_ema.json). The commands below select it for both runs. Omit the `--speculative-adaptive-config` arguments to measure the current windowed policy.
+
 Use an idle server. The [benchmark](benchmark/dual_3090.py) sends synthetic requests that can evict cached prefixes. Start one server at a time and wait for it to become ready. Run the client in a second terminal. Stop the server and wait for the GPUs to be released before changing modes.
 
 ```bash
 # Server terminal, first run
-PLE_OFFLOAD_BACKEND=pinned TP_LINK=nvlink ./run.sh
+PLE_OFFLOAD_BACKEND=pinned TP_LINK=nvlink ./run.sh \
+  --speculative-adaptive-config examples/runtime/engine/adaptive_request_local_ema.json
 # Server terminal, second run, after stopping the first
-PLE_OFFLOAD_BACKEND=pinned TP_LINK=host ./run.sh
+PLE_OFFLOAD_BACKEND=pinned TP_LINK=host ./run.sh \
+  --speculative-adaptive-config examples/runtime/engine/adaptive_request_local_ema.json
 
 # Client terminal, once per run
 python3 benchmark/dual_3090.py

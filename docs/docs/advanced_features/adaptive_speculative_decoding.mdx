@@ -149,14 +149,32 @@ to a supported top-k-one launch from the repository root.
 --speculative-adaptive-config examples/runtime/engine/adaptive_request_local.json
 ```
 
-The example starts each request at two steps. It allows depths one through
-four at batch size one and uses two steps for concurrent requests to limit
-graph memory. It observes five verification rounds, then reconsiders the depth every
-four rounds using that request's accepted drafts, excluding the bonus token.
-No prompt classification is required. With overlap scheduling the feedback
-may arrive after another round has launched.
+The example initializes the worker at two steps and permits depths one through
+four for solo requests. Concurrent batches use two steps to limit graph memory.
+The policy uses the **number of accepted drafts per verification round**,
+excluding the bonus token. For example, accepting three out of four drafts
+delivers more tokens in a round than accepting both of two drafts.
 
-Each request keeps its own moving average and preferred depth when requests
+The example sets two top-level options for request-local decoding.
+
+- `initial_probe_rounds: 24` starts the request at the highest depth allowed by
+  the first batch-size slot. Using four drafts lets the controller observe how
+  often a third and fourth draft are accepted. It makes its first decision
+  after 24 matching rounds. Omit this option to start at the worker's configured
+  depth and use a full window for the first decision.
+- `acceptance_window: 128` takes the arithmetic mean over each subsequent block
+  of 128 rounds. The counter resets after every decision. This replaces
+  `ema_alpha`, `warmup_batches` and `update_interval`. Without an acceptance
+  window the original exponential moving average applies. Both window sizes
+  must be positive integers and the probe cannot exceed the full window.
+
+With windows enabled, a late result from a previous depth or a concurrent
+batch at a different depth still contributes to usage and the histogram.
+It does not enter the mean for the request's preferred depth. The policy
+holds that depth between decisions. Changes to batch size can still change
+the legal depth immediately.
+
+Each request keeps its own history and preferred depth when requests
 join or leave. A dense batch still runs one graph per stage. It uses the lower
 median preference rounded to the nearest legal depth for the padded batch size,
 with ties going to the smaller depth. The first batch-size slot provides the

@@ -1,11 +1,10 @@
 {
   "request_local": true,
-  "warmup_batches": 5,
-  "update_interval": 4,
-  "ema_alpha": 0.15,
+  "initial_probe_rounds": 24,
+  "acceptance_window": 128,
   "1": {
     "candidate_steps": [1, 2, 3, 4],
-    "up_hysteresis": -0.12,
+    "up_hysteresis": -0.25,
     "down_hysteresis": -0.28
   },
   "2": {"candidate_steps": [2]}
