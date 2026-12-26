@@ -9,6 +9,9 @@ if [[ -f "$root/run.local.env" ]]; then
         case "$line" in
             MODEL_PATH=*) MODEL_PATH=${MODEL_PATH:-${line#*=}} ;;
             SGLANG_HOST=*) SGLANG_HOST=${SGLANG_HOST:-${line#*=}} ;;
+            SGLANG_DISABLE_HUMMING_MOE_STREAM_K=*)
+                export SGLANG_DISABLE_HUMMING_MOE_STREAM_K=${SGLANG_DISABLE_HUMMING_MOE_STREAM_K:-${line#*=}}
+                ;;
             PLE_OFFLOAD_BACKEND=*) PLE_OFFLOAD_BACKEND=${PLE_OFFLOAD_BACKEND:-${line#*=}} ;;
             PLE_OFFLOAD_DIR=*) PLE_OFFLOAD_DIR=${PLE_OFFLOAD_DIR:-${line#*=}} ;;
             PLE_SSD_CACHE_MIB=*) PLE_SSD_CACHE_MIB=${PLE_SSD_CACHE_MIB:-${line#*=}} ;;
