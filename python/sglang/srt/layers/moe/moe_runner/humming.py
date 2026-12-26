@@ -193,18 +193,26 @@ class HummingRunnerCore(MoeRunnerCore):
             "use_f16_accum": envs.SGLANG_HUMMING_USE_F16_ACCUM.get(),
             "gemm_type": humming_gemm_type.value,
         }
-        w13_tuning_config = HummingMethod.get_default_tuning_configs(
-            layer=self.layer,
-            use_f16_accum=envs.SGLANG_HUMMING_USE_F16_ACCUM.get(),
-            gemm_type=humming_gemm_type,
-            sublayer_name="w13",
-        )
-        w2_tuning_config = HummingMethod.get_default_tuning_configs(
-            layer=self.layer,
-            use_f16_accum=envs.SGLANG_HUMMING_USE_F16_ACCUM.get(),
-            gemm_type=humming_gemm_type,
-            sublayer_name="w2",
-        )
+
+        def tuning_configs(sublayer_name: str):
+            configs = HummingMethod.get_default_tuning_configs(
+                layer=self.layer,
+                use_f16_accum=compute_config["use_f16_accum"],
+                gemm_type=humming_gemm_type,
+                sublayer_name=sublayer_name,
+            )
+            if not envs.SGLANG_DISABLE_HUMMING_MOE_STREAM_K.get():
+                return configs
+            logger.info_once("Disabling Stream-K for Humming MoE projections")
+            # Humming shares its cached heuristics across runners. Keep both the
+            # alignment metadata and serialized kernel arguments runner-local.
+            return [
+                [lo, hi, {**config, "use_stream_k": False}]
+                for lo, hi, config in configs
+            ]
+
+        w13_tuning_config = tuning_configs("w13")
+        w2_tuning_config = tuning_configs("w2")
         self.humming_gemm_configs[humming_gemm_type.value] = {
             "compute_config": compute_config,
             "w13_tuning_config": w13_tuning_config,

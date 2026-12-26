@@ -1,5 +1,6 @@
 """CPU coverage for Humming routing metadata, scale plumbing, and workspace reuse."""
 
+import json
 import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -26,6 +27,7 @@ def runner_module(monkeypatch):
 
 def make_runner(module):
     runner = object.__new__(module.HummingRunnerCore)
+    runner.humming_gemm_configs = {}
     runner.num_experts = 3
     runner.activation = "silu"
     runner.swiglu_limit = None
@@ -46,6 +48,32 @@ def make_runner(module):
             check_device=Mock(),
         )
     return runner
+
+
+def test_stream_k_override_preserves_shared_tuning_tables(runner_module, monkeypatch):
+    # Humming caches the heuristic result. Disabling Stream-K for one runner
+    # must not change what a later runner sees when using the default policy.
+    tables = {
+        "w13": [[0, 8, {"use_stream_k": True}], [8, 64, {"use_stream_k": False}]],
+        "w2": [[0, 64, {"use_stream_k": True}]],
+    }
+    monkeypatch.setattr(
+        runner_module.HummingMethod,
+        "get_default_tuning_configs",
+        lambda *, sublayer_name, **kwargs: tables[sublayer_name],
+    )
+    flag = runner_module.envs.SGLANG_DISABLE_HUMMING_MOE_STREAM_K
+    gemm_type = runner_module.HummingGemmType.INDEXED
+    with flag.override(True):
+        unsplit = make_runner(runner_module).get_humming_gemm_configs(gemm_type)
+    with flag.override(False):
+        default = make_runner(runner_module).get_humming_gemm_configs(gemm_type)
+
+    for layer in tables:
+        key = f"{layer}_tuning_config"
+        assert default[key][0][2]["use_stream_k"]
+        assert json.loads(unsplit[key + "_str"]) == unsplit[key]
+        assert all(not cfg["use_stream_k"] for _, _, cfg in unsplit[key])
 
 
 def _byte_range(tensor):
