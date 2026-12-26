@@ -131,6 +131,15 @@ def _load_adaptive_config(
         )
     if not isinstance(cfg.get("request_local", False), bool):
         raise ValueError("request_local must be a boolean")
+    for key in ("acceptance_window", "initial_probe_rounds"):
+        if key in cfg and (type(cfg[key]) is not int or cfg[key] < 1):
+            raise ValueError(f"{key} must be a positive integer")
+    if "acceptance_window" in cfg and not cfg.get("request_local"):
+        raise ValueError("acceptance_window requires request_local")
+    if cfg.get("initial_probe_rounds", 0) > cfg.get("acceptance_window", 0):
+        raise ValueError(
+            "initial_probe_rounds requires an equal or larger acceptance_window"
+        )
     if cfg.get("request_local") and any(
         0 in entry["candidate_steps"] for entry in bs_entries.values()
     ):
@@ -292,12 +301,32 @@ class RequestStepSlot(AdaptiveStepSlot):
     def __init__(self, initial_steps: int, cfg: dict):
         super().__init__(initial_steps, cfg)
         self.depth_histogram = [0] * (max(self.candidate_steps) + 1)
+        self._window = cfg.get("acceptance_window")
+        self._window_size = cfg.get("initial_probe_rounds", self._window)
+        self._window_rounds = 0
+        self._window_accepted = 0
 
     def record(self, accepted: int, width: int) -> None:
         # Overlap can put the worker one round ahead of the CPU. Always use
         # the width of the completed verification, excluding the bonus.
-        self.depth_histogram[width - 1] += 1
-        self.update([accepted])
+        depth = width - 1
+        self.depth_histogram[depth] += 1
+        if self._window is None:
+            self.update([accepted])
+            return
+
+        # A late result or a fixed-width concurrent batch still counts in
+        # usage, but cannot tell us how many drafts a different depth accepts.
+        if depth != self.current_steps:
+            return
+        self._window_rounds += 1
+        self._window_accepted += accepted
+        if self._window_rounds < self._window_size:
+            return
+
+        self._recompute_params(self._window_accepted / self._window_rounds)
+        self._window_rounds = self._window_accepted = 0
+        self._window_size = self._window
 
 
 class AdaptiveSpeculativeParams:
@@ -326,6 +355,10 @@ class AdaptiveSpeculativeParams:
 
         first_slot = self._slots[self._bs_list[0]]
         if self.request_local:
+            # Probe at the highest solo depth so the first mean is not
+            # capped by a small starting width. Batch routing still applies.
+            if "initial_probe_rounds" in cfg:
+                self._initial_steps = first_slot.candidate_steps[-1]
             # One history per request across all batch sizes. The first
             # slot supplies the policy, other slots constrain graph shapes.
             self._request_cfg = {

@@ -276,6 +276,44 @@ class TestAdaptiveStepSlot(CustomTestCase):
 
 
 class TestAdaptiveSpeculativeParams(CustomTestCase):
+    def test_window_mean_ignores_order_and_short_dips(self):
+        cfg = {
+            "request_local": True,
+            "initial_probe_rounds": 8,
+            "acceptance_window": 64,
+            "1": {"candidate_steps": [1, 2, 3, 4]},
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+            json.dump(cfg, f)
+            f.flush()
+            policy = AdaptiveSpeculativeParams(initial_steps=2, cfg_path=f.name)
+        for probe in ([4] * 6 + [0] * 2, [0] * 2 + [4] * 6):
+            req = SimpleNamespace(adaptive_spec_slot=None)
+            self.assertEqual(policy.get_steps_for_requests([req]), 4)
+            slot = req.adaptive_spec_slot
+            for n in probe + [0] * 63:
+                slot.record(n, 5)
+                self.assertEqual(slot.current_steps, 4)
+            slot.record(0, 5)
+            self.assertEqual(slot.current_steps, 1)
+
+    def test_invalid_acceptance_windows(self):
+        for extra in (
+            {"acceptance_window": 0},
+            {"acceptance_window": True},
+            {"initial_probe_rounds": 4},
+            {"initial_probe_rounds": 5, "acceptance_window": 4},
+            {"request_local": False, "acceptance_window": 16},
+        ):
+            with self.subTest(extra=extra), tempfile.NamedTemporaryFile("w") as f:
+                json.dump(
+                    {"request_local": True, "1": {"candidate_steps": [1, 2]}, **extra},
+                    f,
+                )
+                f.flush()
+                with self.assertRaises(ValueError):
+                    resolve_candidate_steps_from_config(f.name)
+
     def test_pending_downshifts_are_request_local(self):
         cfg = {
             "request_local": True,
