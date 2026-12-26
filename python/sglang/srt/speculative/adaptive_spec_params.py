@@ -172,6 +172,13 @@ class AdaptiveStepSlot:
         self.warmup_batches = cfg.get("warmup_batches", 10)
         self.down_hysteresis = cfg.get("down_hysteresis", -0.25)
         self.up_hysteresis = cfg.get("up_hysteresis", 0.0)
+        self.downshift_confirmations = cfg.get("downshift_confirmations", 1)
+        if (
+            type(self.downshift_confirmations) is not int
+            or self.downshift_confirmations < 1
+        ):
+            raise ValueError("downshift_confirmations must be a positive integer")
+        self._weak_checks = 0
         self.ceiling_coeff = cfg.get("ceiling_coeff", 0)
 
         if initial_steps in self.candidate_steps:
@@ -225,7 +232,6 @@ class AdaptiveStepSlot:
                 self.ema_accept_len = float(target - 1)
             return self._apply_target_steps(old_steps, target, self.ema_accept_len)
 
-        # TODO: Consider limiting step changes to avoid overshooting.
         while current_idx > 0:
             prev_step = self.candidate_steps[current_idx - 1]
             # A zero-step candidate disables drafting. Treat zero accepted drafts
@@ -237,8 +243,14 @@ class AdaptiveStepSlot:
             else:
                 break
 
-        moved_down = current_idx < old_idx
-        if not moved_down:
+        # Count consecutive policy checks, not individual verify rounds. Keep
+        # promotions responsive and leave the optional ceiling authoritative.
+        if current_idx < old_idx:
+            self._weak_checks += 1
+            if self._weak_checks < self.downshift_confirmations:
+                current_idx = old_idx
+        else:
+            self._weak_checks = 0
             while current_idx < len(self.candidate_steps) - 1:
                 current_step = self.candidate_steps[current_idx]
                 rise_threshold = current_step - 0.5 + self.up_hysteresis
@@ -263,6 +275,7 @@ class AdaptiveStepSlot:
         self, old_steps: int, target: int, accept_len: float
     ) -> bool:
         if target != old_steps:
+            self._weak_checks = 0
             self.current_steps = target
             log_info_on_rank0(
                 logger,

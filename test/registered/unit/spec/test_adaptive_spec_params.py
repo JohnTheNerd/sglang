@@ -154,6 +154,38 @@ class TestAdaptiveStepSlot(CustomTestCase):
         self.assertTrue(params.update([4, 4]))
         self.assertEqual(params.current_steps, 7)
 
+    def test_downshift_needs_consecutive_checks_and_resets_after_change(self):
+        slot = AdaptiveStepSlot(
+            3,
+            {
+                "candidate_steps": [1, 2, 3, 4],
+                "ema_alpha": 1.0,
+                "warmup_batches": 0,
+                "update_interval": 4,
+                "downshift_confirmations": 3,
+            },
+        )
+
+        def check(accepted):
+            for _ in range(4):
+                slot.update([accepted])
+            return slot.current_steps
+
+        self.assertEqual(check(3), 4)
+        self.assertEqual([check(n) for n in (2, 2, 3, 2, 2)], [4] * 5)
+        self.assertEqual(check(2), 3)
+        self.assertEqual([check(1) for _ in range(3)], [3, 3, 2])
+        self.assertEqual(check(2), 3)
+
+    def test_downshift_confirmations_require_positive_integer(self):
+        for invalid in (0, -1, False, 1.5, "2"):
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(ValueError, "downshift_confirmations"):
+                    AdaptiveStepSlot(
+                        2,
+                        {"candidate_steps": [1, 2], "downshift_confirmations": invalid},
+                    )
+
     def test_down_hysteresis_can_prevent_premature_downshift(self):
         params = self._make_params_from_config(
             7,
@@ -244,6 +276,34 @@ class TestAdaptiveStepSlot(CustomTestCase):
 
 
 class TestAdaptiveSpeculativeParams(CustomTestCase):
+    def test_pending_downshifts_are_request_local(self):
+        cfg = {
+            "request_local": True,
+            "ema_alpha": 1,
+            "update_interval": 1,
+            "warmup_batches": 0,
+            "1": {"candidate_steps": [1, 2, 3, 4], "downshift_confirmations": 3},
+            "2": {"candidate_steps": [2]},
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+            json.dump(cfg, f)
+            f.flush()
+            policy = AdaptiveSpeculativeParams(initial_steps=2, cfg_path=f.name)
+        a, b = (SimpleNamespace(adaptive_spec_slot=None) for _ in range(2))
+        choose = policy.get_steps_for_requests
+        for req in (a, b):
+            self.assertEqual(choose([req]), 2)
+            req.adaptive_spec_slot.record(2, 3)
+            self.assertEqual(choose([req]), 3)
+        for _ in range(2):
+            a.adaptive_spec_slot.record(1, 4)
+        b.adaptive_spec_slot.record(1, 4)
+        self.assertEqual(choose([a, b]), 2)
+        self.assertEqual(choose([a]), 3)
+        a.adaptive_spec_slot.record(1, 4)
+        self.assertEqual(choose([a]), 2)
+        self.assertEqual(choose([b]), 3)
+
     def test_request_histories_survive_batch_changes(self):
         cfg = {
             "request_local": True,
