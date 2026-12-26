@@ -150,7 +150,7 @@ def resolve_candidate_steps_from_config(
 
 
 class AdaptiveStepSlot:
-    """Tracks acceptance rate via EMA and adapts num_steps accordingly.
+    """Tracks accepted draft counts and adapts num_steps accordingly.
 
     The core idea: if drafts are consistently accepted, try more steps;
     if drafts are consistently rejected early, reduce steps to avoid waste.
@@ -207,10 +207,10 @@ class AdaptiveStepSlot:
         if (self._batch_count - self.warmup_batches) % self.update_interval != 0:
             return False
 
-        return self._recompute_params()
+        return self._recompute_params(self.ema_accept_len)
 
-    def _recompute_params(self) -> bool:
-        """Recompute steps from EMA. Returns True if params changed."""
+    def _recompute_params(self, accept_len: float) -> bool:
+        """Choose a depth from the mean number of accepted drafts per round."""
         old_steps = self.current_steps
         current_idx = self.candidate_steps.index(old_steps)
         old_idx = current_idx
@@ -223,7 +223,7 @@ class AdaptiveStepSlot:
                 # A slot initialized at steps=0 has no draft acceptance history;
                 # start the first positive-step probe from that step's neutral EMA.
                 self.ema_accept_len = float(target - 1)
-            return self._apply_target_steps(old_steps, target)
+            return self._apply_target_steps(old_steps, target, self.ema_accept_len)
 
         # TODO: Consider limiting step changes to avoid overshooting.
         while current_idx > 0:
@@ -232,7 +232,7 @@ class AdaptiveStepSlot:
             # as low enough to reach it when it is the floor candidate.
             drop_threshold = 0.5 if prev_step == 0 else prev_step - 0.5
             drop_threshold += self.down_hysteresis
-            if self.ema_accept_len <= drop_threshold:
+            if accept_len <= drop_threshold:
                 current_idx -= 1
             else:
                 break
@@ -242,7 +242,7 @@ class AdaptiveStepSlot:
             while current_idx < len(self.candidate_steps) - 1:
                 current_step = self.candidate_steps[current_idx]
                 rise_threshold = current_step - 0.5 + self.up_hysteresis
-                if self.ema_accept_len > rise_threshold:
+                if accept_len > rise_threshold:
                     current_idx += 1
                 else:
                     break
@@ -251,21 +251,23 @@ class AdaptiveStepSlot:
         # EMA ceiling: only caps downward — never blocks step-ups, so the
         # system can explore higher steps and let the EMA catch up.
         if self.ceiling_coeff > 0:
-            ceiling = max(1, math.ceil(self.ema_accept_len * self.ceiling_coeff))
+            ceiling = max(1, math.ceil(accept_len * self.ceiling_coeff))
             if target > ceiling and target <= old_steps:
                 while current_idx > 0 and self.candidate_steps[current_idx] > ceiling:
                     current_idx -= 1
                 target = self.candidate_steps[current_idx]
 
-        return self._apply_target_steps(old_steps, target)
+        return self._apply_target_steps(old_steps, target, accept_len)
 
-    def _apply_target_steps(self, old_steps: int, target: int) -> bool:
+    def _apply_target_steps(
+        self, old_steps: int, target: int, accept_len: float
+    ) -> bool:
         if target != old_steps:
             self.current_steps = target
             log_info_on_rank0(
                 logger,
                 f"Adaptive spec params updated: steps {old_steps} -> {target} "
-                f"(ema_accept_len={self.ema_accept_len:.2f})",
+                f"(mean_accepted_drafts={accept_len:.2f})",
             )
             return True
         return False
